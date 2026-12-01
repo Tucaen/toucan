@@ -308,7 +308,7 @@ test('orchestrator and ticket sessions are told a cut-off tool call is a tool er
   // An orchestrator asked the human whether to go on "after you stopped me" when a tool call had
   // only come back with Claude Code's cancel text; the human had done nothing.
   const instruction = orchestratorInstruction({ cliPath: 'cli.mjs', skillPath: 'SKILL.md' })
-  const contract = ticketContract({ path: 'D:\wt', branch: 'ticket/1' })
+  const contract = ticketContract({ path: 'D:\\wt', branch: 'ticket/1' })
   for (const text of [instruction, contract]) {
     assert.ok(text.includes(TOOL_INTERRUPTION_RULE))
   }
