@@ -4,6 +4,7 @@ import {
   GIT_LAUNCH_FAILED,
   createWorktreeManager,
   gitResultFromExecFile,
+  pollingGitConcurrency,
   type GitResult
 } from '../src/main/git-worktree'
 
@@ -15,33 +16,35 @@ type Responder = (args: string[], cwd: string) => GitResult | undefined
 const ok = (stdout = ''): GitResult => ({ code: 0, stdout, stderr: '' })
 const fail = (stderr = 'boom', code = 1): GitResult => ({ code, stdout: '', stderr })
 
+/** A healthy repository, which every stub falls back to for the commands its case does not care about. */
+function healthyGit(args: string[], cwd: string): GitResult {
+  const command = args.join(' ')
+  if (command.startsWith('rev-parse --path-format=absolute --git-common-dir')) return ok(`${PROJECT}/.git\n`)
+  if (command.startsWith('rev-parse --path-format=absolute --git-dir')) {
+    return ok(cwd === PROJECT ? `${PROJECT}/.git\n` : `${PROJECT}/.git/worktrees/feature-login\n`)
+  }
+  if (command.startsWith('check-ref-format')) return ok()
+  if (command.startsWith('show-ref')) return fail('', 1)
+  if (command.startsWith('symbolic-ref')) return ok('main\n')
+  if (command.startsWith('status')) return ok('# branch.oid abc123\n# branch.head feature/login\n')
+  if (command.startsWith('stash list')) return ok('')
+  if (command.startsWith('rev-list')) return ok('0\n')
+  if (command.startsWith('worktree')) return ok()
+  return ok()
+}
+
 /**
  * Only the commands a case actually cares about are stubbed; everything else falls back to a
  * healthy repository, so each test reads as "what is different here".
  */
 function gitStub(responders: Responder[], calls: string[][] = []) {
-  const defaults: Responder = (args, cwd) => {
-    const command = args.join(' ')
-    if (command.startsWith('rev-parse --path-format=absolute --git-common-dir')) return ok(`${PROJECT}/.git\n`)
-    if (command.startsWith('rev-parse --path-format=absolute --git-dir')) {
-      return ok(cwd === PROJECT ? `${PROJECT}/.git\n` : `${PROJECT}/.git/worktrees/feature-login\n`)
-    }
-    if (command.startsWith('check-ref-format')) return ok()
-    if (command.startsWith('show-ref')) return fail('', 1)
-    if (command.startsWith('symbolic-ref')) return ok('main\n')
-    if (command.startsWith('status')) return ok('# branch.oid abc123\n# branch.head feature/login\n')
-    if (command.startsWith('stash list')) return ok('')
-    if (command.startsWith('rev-list')) return ok('0\n')
-    if (command.startsWith('worktree')) return ok()
-    return ok()
-  }
   return async (args: string[], cwd: string): Promise<GitResult> => {
     calls.push(args)
     for (const responder of responders) {
       const result = responder(args, cwd)
       if (result) return result
     }
-    return defaults(args, cwd)!
+    return healthyGit(args, cwd)
   }
 }
 
@@ -474,8 +477,10 @@ test('the current branch reports no repository for a missing path or a non-repos
   const missing = createWorktreeManager({ runGit: gitStub([]), pathExists: () => false })
   assert.deepEqual(await missing.currentBranch(PROJECT), { isRepository: false })
 
+  // Outside a repository every git command dies with 128 - `symbolic-ref` included, which is the
+  // only command the branch read runs there.
   const notARepository = createWorktreeManager({
-    runGit: gitStub([(args) => (args.includes('--git-common-dir') ? fail('not a git repository', 128) : undefined)]),
+    runGit: gitStub([() => fail('fatal: not a git repository', 128)]),
     pathExists: () => true
   })
   assert.deepEqual(await notARepository.currentBranch(PROJECT), { isRepository: false })
@@ -642,4 +647,118 @@ test('the code state names the full HEAD commit and its branch, and nothing outs
   assert.equal(await unknown.headState(WORKTREE), null)
   const missing = createWorktreeManager({ runGit: gitStub([]), pathExists: () => false })
   assert.equal(await missing.headState(WORKTREE), null)
+})
+
+/**
+ * A git that answers only when the test lets it, and records every run and how many of them were
+ * going at once - overall and per subcommand.
+ */
+function heldGit(answer: (args: string[], cwd: string) => GitResult = healthyGit) {
+  const calls: string[][] = []
+  const pending: { args: string[]; release(): void }[] = []
+  const active = new Map<string, number>()
+  const peaks = new Map<string, number>()
+  const enter = (key: string, step: number): void => {
+    const next = (active.get(key) ?? 0) + step
+    active.set(key, next)
+    peaks.set(key, Math.max(peaks.get(key) ?? 0, next))
+  }
+  const runGit = (args: string[], cwd: string): Promise<GitResult> =>
+    new Promise((resolve) => {
+      calls.push(args)
+      enter('*', 1)
+      enter(args[0], 1)
+      pending.push({
+        args,
+        release: () => {
+          enter('*', -1)
+          enter(args[0], -1)
+          resolve(answer(args, cwd))
+        }
+      })
+    })
+  /** Lets every git run started so far finish, round after round, until nothing new starts. */
+  const drain = async (): Promise<void> => {
+    for (let round = 0; round < 100; round += 1) {
+      await settle()
+      if (pending.length === 0) return
+      pending.splice(0).forEach((run) => run.release())
+    }
+    throw new Error('git kept being asked for more')
+  }
+  return { runGit, calls, pending, drain, peak: (command = '*') => peaks.get(command) ?? 0 }
+}
+
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+test('status refreshes of one worktree never run side by side: one in flight, one shared follow-up', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true, pollingConcurrency: 8 })
+  const request = { path: WORKTREE, branch: 'feature/login', baseRef: 'main' }
+
+  const requests = Array.from({ length: 6 }, () => manager.status(request))
+  await settle()
+  assert.equal(git.pending.filter((run) => run.args[0] === 'status').length, 1, 'no second git status beside the first')
+  await git.drain()
+  await Promise.all(requests)
+
+  assert.equal(git.peak('status'), 1)
+  assert.equal(git.calls.filter((args) => args[0] === 'status').length, 2, 'the in-flight run plus one follow-up')
+})
+
+test('the polling reads of every worktree together never run more git processes than the cap', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true, pollingConcurrency: 2 })
+  const worktrees = Array.from({ length: 15 }, (_, index) => `${WORKTREE}-${index}`)
+
+  const reads = worktrees.flatMap((path) => [
+    manager.status({ path, branch: 'feature/login', baseRef: 'main' }),
+    manager.currentBranch(path),
+    manager.diff({ path, baseRef: 'main' }),
+    manager.headState(path)
+  ])
+  await settle()
+  assert.equal(git.pending.length, 2, '60 reads asked for at once start two git processes')
+  await git.drain()
+  await Promise.all(reads)
+  assert.equal(git.peak(), 2)
+})
+
+test('creating a worktree does not wait behind the polling cap', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => false, pollingConcurrency: 1 })
+
+  const poll = manager.currentBranch(PROJECT)
+  const create = manager.create({ projectPath: PROJECT, branch: 'feature/other' })
+  await settle()
+  assert.ok(
+    git.pending.some((run) => run.args[0] === 'check-ref-format'),
+    'create starts its own git while the polling slot is taken'
+  )
+  await git.drain()
+  await Promise.all([poll, create])
+})
+
+test('every chat in one checkout shares the branch read instead of each starting its own', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true })
+
+  const reads = Array.from({ length: 10 }, () => manager.currentBranch(WORKTREE))
+  await git.drain()
+  assert.deepEqual(
+    await Promise.all(reads),
+    Array.from({ length: 10 }, () => ({ isRepository: true, branch: 'main' }))
+  )
+  assert.equal(git.calls.filter((args) => args[0] === 'symbolic-ref').length, 2)
+  assert.ok(
+    git.calls.every((args) => !args.includes('--git-common-dir')),
+    'symbolic-ref already tells a checkout from a non-repository'
+  )
+})
+
+test('the polling cap is half the cores, never below two and never above four', () => {
+  assert.deepEqual(
+    [1, 2, 4, 6, 8, 16, 64].map((cores) => pollingGitConcurrency(cores)),
+    [2, 2, 2, 3, 4, 4, 4]
+  )
 })

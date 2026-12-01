@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { hiddenProcessOptions } from './background-process'
 import { existsSync, lstatSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import type {
   WorktreeCreateRequest,
@@ -36,6 +37,8 @@ import type { GitDiffRequest, GitDiffSummary, GitFileDiff, GitFileDiffRequest } 
 import { changedFilesFromGit, parseUnifiedDiff } from '../shared/git-diff'
 import { describeRemovalFailure, detachLinks, removeTree } from './worktree-leftover'
 import type { FolderRelease } from './process-tree'
+import { createCoalescedRuns } from './coalesced-runs'
+import { createConcurrencyLimit } from './concurrency-limit'
 
 export interface GitResult {
   /** A git exit status, or `GIT_LAUNCH_FAILED` when git never ran at all. */
@@ -95,6 +98,19 @@ export interface WorktreeManagerOptions {
   pathExists?(path: string): boolean
   /** Absent, nothing still running in a removed worktree is ended. */
   releaseFolder?: FolderRelease
+  /** How many polling git processes may run at once; absent, `pollingGitConcurrency()`. */
+  pollingConcurrency?: number
+}
+
+/**
+ * The cap on git processes Toucan's polling reads may run at once, across every checkout. Each
+ * worktree badge, branch chip and diff node re-reads on a timer, and with a dozen worktrees those
+ * reads used to start side by side - on a four-core machine that left dozens of `git status` runs
+ * competing for the same disk and CPU until each took seconds. Half the cores, between 2 and 4.
+ * @internal exported for tests
+ */
+export function pollingGitConcurrency(cores = availableParallelism()): number {
+  return Math.min(4, Math.max(2, Math.floor(cores / 2)))
 }
 
 export interface WorktreeManager {
@@ -240,32 +256,51 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
   const runGit = options.runGit ?? runGitWithExecFile
   const pathExists = options.pathExists ?? existsSync
 
+  /*
+   * The reads the renderer polls - `status`, `currentBranch`, `headState`, `diff` and `discover` -
+   * run their git through `pollGit`, which shares one concurrency cap across every checkout; the app
+   * creates exactly one manager, so this is the app-wide cap. What a person or the orchestrator asked
+   * for - create, remove, switch, a single file's hunks - keeps `runGit` and never queues behind a poll.
+   *
+   * On top of the cap, each read is coalesced per checkout and request: a read asked for while the
+   * same one is running waits for it and then runs once more for everyone who asked meanwhile, so one
+   * checkout never has two of the same refresh going (see `createCoalescedRuns`).
+   */
+  const pollingLimit = createConcurrencyLimit(options.pollingConcurrency ?? pollingGitConcurrency())
+  const pollGit: GitRunner = (args, cwd) => pollingLimit(() => runGit(args, cwd))
+  const coalesce = createCoalescedRuns()
+  const readKey = (read: string, path: string, ...detail: string[]): string =>
+    [read, worktreePathKey(path), ...detail].join('\0')
+
   /**
    * `path` is null both for a directory that is no checkout and for a git that would not start;
    * `unavailable` is what tells those apart, and is the message a caller should prefer.
    */
-  const readCommonDir = async (cwd: string): Promise<{ path: string | null; unavailable?: string }> => {
-    const result = await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)
+  const readCommonDir = async (
+    cwd: string,
+    git: GitRunner = runGit
+  ): Promise<{ path: string | null; unavailable?: string }> => {
+    const result = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)
     const unavailable = gitUnavailable(result)
     if (unavailable) return { path: null, unavailable }
     return { path: result.code === 0 && result.stdout.trim() ? normalizeGitPath(result.stdout) : null }
   }
 
-  const resolveBaseRef = async (projectPath: string): Promise<string> => {
-    const symbolic = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], projectPath)
+  const resolveBaseRef = async (projectPath: string, git: GitRunner = runGit): Promise<string> => {
+    const symbolic = await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], projectPath)
     if (symbolic.code === 0 && symbolic.stdout.trim()) return symbolic.stdout.trim()
-    const head = await runGit(['rev-parse', 'HEAD'], projectPath)
+    const head = await git(['rev-parse', 'HEAD'], projectPath)
     return head.code === 0 && head.stdout.trim() ? head.stdout.trim() : 'HEAD'
   }
 
-  const readStatus = async (request: WorktreeStatusRequest): Promise<WorktreeStatus> => {
+  const readStatus = async (request: WorktreeStatusRequest, git: GitRunner): Promise<WorktreeStatus> => {
     if (!pathExists(request.path)) return emptyStatus()
 
     // Independent reads run side by side: on Windows every git process costs up to a second to
     // start, which dominated create and remove when each waited for the one before it.
     const [status, stash] = await Promise.all([
-      runGit(['status', '--porcelain=v2', '--branch', '--untracked-files=all'], request.path),
-      runGit(['stash', 'list', '--format=%gs'], request.path)
+      git(['status', '--porcelain=v2', '--branch', '--untracked-files=all'], request.path),
+      git(['stash', 'list', '--format=%gs'], request.path)
     ])
     if (status.code !== 0) {
       return { ...emptyStatus(gitFailureMessage(status, 'git status failed')), exists: true }
@@ -278,7 +313,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
     // branch was cut from: those are the commits a teardown would strand.
     let ahead = parsed.ahead
     if (!parsed.hasUpstream) {
-      const unmerged = await runGit(['rev-list', '--count', `${request.baseRef}..HEAD`], request.path)
+      const unmerged = await git(['rev-list', '--count', `${request.baseRef}..HEAD`], request.path)
       ahead = unmerged.code === 0 ? Number(unmerged.stdout.trim()) || 0 : 0
     }
 
@@ -308,6 +343,75 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
         request.path,
         `${message}; deleting the leftover folder failed: ${errorMessage(error)}`
       )
+    }
+  }
+
+  /** `discover` without its coalescing and its catch. */
+  const discoverWorktreesOf = async (request: WorktreeDiscoverRequest): Promise<WorktreeDiscoverResult> => {
+    const listed = await pollGit(['worktree', 'list', '--porcelain'], request.projectPath)
+    if (listed.code !== 0) {
+      return { worktrees: [], message: gitFailureMessage(listed, 'git worktree list failed') }
+    }
+
+    const defaultBranch = await resolveBaseRef(request.projectPath, pollGit)
+    const entries = parseWorktreeList(listed.stdout)
+    // An empty/malformed successful response is not evidence of absence. lstat preserves
+    // broken .git links and permission failures; neither permits forgetting a checkout.
+    // Git still lists a checkout deleted behind its back, until a prune; `prunable` is its own
+    // verdict that the folder is gone, so such an entry is neither available nor rediscovered.
+    const live = entries.filter((entry) => !entry.prunable)
+    const gone = new Set(entries.filter((entry) => entry.prunable).map((entry) => worktreePathKey(entry.path)))
+    const registered = new Set(live.map((entry) => worktreePathKey(entry.path)))
+    const stalePaths =
+      entries.length === 0
+        ? []
+        : request.known.filter((path) => {
+            if (gone.has(worktreePathKey(path))) return true
+            if (registered.has(worktreePathKey(path))) return false
+            try {
+              lstatSync(join(normalizeWorktreePath(path), '.git'))
+              return false
+            } catch (error) {
+              return (error as NodeJS.ErrnoException).code === 'ENOENT'
+            }
+          })
+
+    return {
+      stalePaths,
+      availablePaths: live.map((entry) => entry.path),
+      worktrees: discoverWorktrees(
+        entries,
+        request.known.map((path) => ({ path })),
+        defaultBranch
+      )
+    }
+  }
+
+  /** `diff` without its coalescing and its catch. */
+  const readDiff = async (request: GitDiffRequest): Promise<GitDiffSummary> => {
+    if (!pathExists(request.path)) {
+      return { ok: false, reason: 'missing', message: `${request.path} is not on disk` }
+    }
+    const commonDir = await readCommonDir(request.path, pollGit)
+    if (commonDir.unavailable) return { ok: false, reason: 'failed', message: commonDir.unavailable }
+    if (commonDir.path === null) {
+      return { ok: false, reason: 'not-a-repository', message: `${request.path} is not a git repository` }
+    }
+    const [nameStatus, numstat, status, symbolic] = await Promise.all([
+      pollGit(['diff', '-z', '-M', '--name-status', request.baseRef], request.path),
+      pollGit(['diff', '-z', '-M', '--numstat', request.baseRef], request.path),
+      pollGit(['status', '--porcelain=v1', '-z', '--untracked-files=all'], request.path),
+      pollGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], request.path)
+    ])
+    const failure = [nameStatus, numstat, status].find((result) => result.code !== 0)
+    if (failure) {
+      return { ok: false, reason: 'failed', message: gitFailureMessage(failure, 'git diff failed') }
+    }
+    const branch = symbolic.code === 0 ? symbolic.stdout.trim() || undefined : undefined
+    return {
+      ok: true,
+      ...(branch ? { branch } : {}),
+      files: changedFilesFromGit({ nameStatus: nameStatus.stdout, numstat: numstat.stdout, status: status.stdout })
     }
   }
 
@@ -353,7 +457,9 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async status(request): Promise<WorktreeStatus> {
       try {
-        return await readStatus(request)
+        return await coalesce(readKey('status', request.path, request.branch, request.baseRef), () =>
+          readStatus(request, pollGit)
+        )
       } catch (error) {
         return { ...emptyStatus(errorMessage(error)), exists: pathExists(request.path) }
       }
@@ -399,7 +505,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
           return { ok: false, blockers: [{ kind: 'primary-worktree' }] }
         }
 
-        const status = await readStatus(request)
+        const status = await readStatus(request, runGit)
         if (status.message) {
           return { ok: false, blockers: [{ kind: 'inspection-failed', detail: status.message }] }
         }
@@ -438,43 +544,10 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async discover(request): Promise<WorktreeDiscoverResult> {
       try {
-        const listed = await runGit(['worktree', 'list', '--porcelain'], request.projectPath)
-        if (listed.code !== 0) {
-          return { worktrees: [], message: gitFailureMessage(listed, 'git worktree list failed') }
-        }
-
-        const defaultBranch = await resolveBaseRef(request.projectPath)
-        const entries = parseWorktreeList(listed.stdout)
-        // An empty/malformed successful response is not evidence of absence. lstat preserves
-        // broken .git links and permission failures; neither permits forgetting a checkout.
-        // Git still lists a checkout deleted behind its back, until a prune; `prunable` is its own
-        // verdict that the folder is gone, so such an entry is neither available nor rediscovered.
-        const live = entries.filter((entry) => !entry.prunable)
-        const gone = new Set(entries.filter((entry) => entry.prunable).map((entry) => worktreePathKey(entry.path)))
-        const registered = new Set(live.map((entry) => worktreePathKey(entry.path)))
-        const stalePaths =
-          entries.length === 0
-            ? []
-            : request.known.filter((path) => {
-                if (gone.has(worktreePathKey(path))) return true
-                if (registered.has(worktreePathKey(path))) return false
-                try {
-                  lstatSync(join(normalizeWorktreePath(path), '.git'))
-                  return false
-                } catch (error) {
-                  return (error as NodeJS.ErrnoException).code === 'ENOENT'
-                }
-              })
-
-        return {
-          stalePaths,
-          availablePaths: live.map((entry) => entry.path),
-          worktrees: discoverWorktrees(
-            entries,
-            request.known.map((path) => ({ path })),
-            defaultBranch
-          )
-        }
+        return await coalesce(
+          readKey('discover', request.projectPath, ...request.known.map((path) => worktreePathKey(path)).sort()),
+          () => discoverWorktreesOf(request)
+        )
       } catch (error) {
         return { worktrees: [], message: errorMessage(error) }
       }
@@ -482,35 +555,11 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async diff(request): Promise<GitDiffSummary> {
       try {
-        if (!pathExists(request.path)) {
-          return { ok: false, reason: 'missing', message: `${request.path} is not on disk` }
-        }
-        const commonDir = await readCommonDir(request.path)
-        if (commonDir.unavailable) return { ok: false, reason: 'failed', message: commonDir.unavailable }
-        if (commonDir.path === null) {
-          return { ok: false, reason: 'not-a-repository', message: `${request.path} is not a git repository` }
-        }
-        const [nameStatus, numstat, status, symbolic] = await Promise.all([
-          runGit(['diff', '-z', '-M', '--name-status', request.baseRef], request.path),
-          runGit(['diff', '-z', '-M', '--numstat', request.baseRef], request.path),
-          runGit(['status', '--porcelain=v1', '-z', '--untracked-files=all'], request.path),
-          runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], request.path)
-        ])
-        const failure = [nameStatus, numstat, status].find((result) => result.code !== 0)
-        if (failure) {
-          return { ok: false, reason: 'failed', message: gitFailureMessage(failure, 'git diff failed') }
-        }
-        const branch = symbolic.code === 0 ? symbolic.stdout.trim() || undefined : undefined
-        return {
-          ok: true,
-          ...(branch ? { branch } : {}),
-          files: changedFilesFromGit({ nameStatus: nameStatus.stdout, numstat: numstat.stdout, status: status.stdout })
-        }
+        return await coalesce(readKey('diff', request.path, request.baseRef), () => readDiff(request))
       } catch (error) {
         return { ok: false, reason: 'failed', message: errorMessage(error) }
       }
     },
-
     async diffFile(request): Promise<GitFileDiff> {
       const { file } = request
       try {
@@ -537,14 +586,20 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
       // display for "this cannot be determined". The surfaces that must explain themselves -
       // `create`, `status`, `listBranches`, `diff`, `remove` - all carry the message instead.
       try {
-        if (!pathExists(path) || (await readCommonDir(path)).path === null) return { isRepository: false }
-        const symbolic = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], path)
-        if (symbolic.code === 0 && symbolic.stdout.trim()) return { isRepository: true, branch: symbolic.stdout.trim() }
-        // No symbolic ref means a detached HEAD - or a repository with no commits yet, where
-        // `rev-parse` fails too and the branch is simply unnameable.
-        const head = await runGit(['rev-parse', '--short', 'HEAD'], path)
-        const detachedHead = head.code === 0 ? head.stdout.trim() : ''
-        return { isRepository: true, ...(detachedHead ? { detachedHead } : {}) }
+        if (!pathExists(path)) return { isRepository: false }
+        return await coalesce(readKey('branch', path), async (): Promise<GitBranchState> => {
+          // Every chat node polls this, so it is one git run in the common case: `symbolic-ref
+          // --quiet` exits 0 on a branch (an unborn one included), 1 on a detached HEAD, and 128
+          // outside a repository - the answer a separate `rev-parse --git-common-dir` used to give.
+          const symbolic = await pollGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], path)
+          if (symbolic.code === 0 && symbolic.stdout.trim()) {
+            return { isRepository: true, branch: symbolic.stdout.trim() }
+          }
+          if (symbolic.code !== 1) return { isRepository: false }
+          const head = await pollGit(['rev-parse', '--short', 'HEAD'], path)
+          const detachedHead = head.code === 0 ? head.stdout.trim() : ''
+          return { isRepository: true, ...(detachedHead ? { detachedHead } : {}) }
+        })
       } catch {
         return { isRepository: false }
       }
@@ -553,12 +608,14 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
     async headState(path): Promise<GitHeadState | null> {
       try {
         if (!pathExists(path)) return null
-        const head = await runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], path)
-        const commit = head.code === 0 ? head.stdout.trim() : ''
-        if (!commit) return null
-        const symbolic = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], path)
-        const branch = symbolic.code === 0 ? symbolic.stdout.trim() : ''
-        return { commit, ...(branch ? { branch } : {}) }
+        return await coalesce(readKey('head', path), async (): Promise<GitHeadState | null> => {
+          const head = await pollGit(['rev-parse', '--verify', '--quiet', 'HEAD'], path)
+          const commit = head.code === 0 ? head.stdout.trim() : ''
+          if (!commit) return null
+          const symbolic = await pollGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], path)
+          const branch = symbolic.code === 0 ? symbolic.stdout.trim() : ''
+          return { commit, ...(branch ? { branch } : {}) }
+        })
       } catch {
         return null
       }
