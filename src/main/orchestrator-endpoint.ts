@@ -168,7 +168,7 @@ export interface TicketSessionControl {
   state(nodeId: string): TicketSessionState | undefined
   /** Starts a turn and reports delivery only, never the turn's end. */
   startPrompt(nodeId: string, text: string): AgentPromptResult
-  /** Steers a working session, or queues the text for its next boundary. */
+  /** Prompts an idle session, or queues the text for a working one's next boundary; never steers. */
   promptWhenIdle(nodeId: string, text: string): Promise<AgentPromptResult>
   answerQuestion(nodeId: string, requestId: string, content: AgentDecisionResponseContent): AgentPromptResult
   /**
@@ -259,7 +259,7 @@ export interface OrchestratorEndpointOptions {
   onOrchestratorConversation?(nodeId: string, key: OrchestrationKey): void
   /**
    * How long `followup` waits for a working session to take the text before it answers "queued":
-   * a session that cannot be steered only takes it when its turn ends, which can be an hour.
+   * a working session only takes it when its turn ends, which can be an hour.
    */
   followupAckMs?: number
   now?(): string
@@ -1485,8 +1485,9 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
       return delivered('answered', sessions.answerQuestion(nodeId, question.id, answer.content))
     }
     if (live.status !== 'working') return delivered('prompt', sessions.startPrompt(nodeId, text))
-    // A steered text is taken at once; one queued behind a session that cannot be steered is only
-    // taken when the turn ends, and the CLI must not sit in a tool call for that long.
+    // Queued, never steered: a steer would interrupt the turn as if the human had stopped it. The
+    // text is taken when the turn ends, and the CLI must not sit in a tool call for that long; a
+    // delivery that settles inside the wait means the turn ended and the text ran as a prompt.
     let timer: ReturnType<typeof setTimeout> | undefined
     const delivery = sessions
       .promptWhenIdle(nodeId, text)
@@ -1498,7 +1499,7 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
       })
     ]).finally(() => clearTimeout(timer))
     if (acknowledged === 'queued') return { status: 200, body: { ok: true, ticket: ticket.id, delivered: 'queued' } }
-    return delivered('steered', acknowledged)
+    return delivered('prompt', acknowledged)
   }
 
   const execute = async (grant: LiveGrant, command: OrchestratorCommand, args: unknown): Promise<Reply> => {

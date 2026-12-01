@@ -140,8 +140,8 @@ test('a message still waiting behind a working turn is not sent a second time', 
   const steering = createTicketSteering({
     diagnosticsFor: async () => [broken()],
     recentWrites: () => [{ agentId: 'node-1', path: BOARD, at: Date.now() }],
-    // Queued behind a turn in flight: this is what `promptWhenIdle` does for an adapter that
-    // cannot steer, and it may not settle for minutes.
+    // Queued behind a turn in flight: this is what `promptWhenIdle` does for every working
+    // session, and it may not settle for minutes.
     steer: (agentId) => {
       delivered.push(agentId)
       return new Promise(() => {})

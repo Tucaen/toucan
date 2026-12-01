@@ -225,7 +225,7 @@ test('asks over budget keep the first and newest asks and round-trip their omiss
 })
 
 test('a follow-up steered into a running turn counts as an ask of its own', () => {
-  // `promptWhenIdle` publishes an accepted steer as a `user` message with no turn boundary of its
+  // `steerWhenBusy` publishes an accepted steer as a `user` message with no turn boundary of its
   // own, so one boundary can close over several asks. The hygiene filter planned for #191 skips a
   // conversation with fewer than two turns and reads this number: a session the captain steered
   // repeatedly is the opposite of trivial and must never be pruned as one.

@@ -922,7 +922,7 @@ export function promptGuard(running: { authRequired: boolean }): AgentPromptResu
 type SteeringResponse = { outcome?: 'injected' | 'startedNewTurn' | 'promptRequired' | 'failed' }
 
 /**
- * Toucan's answer to the race inherent in steering: the turn can end between `promptWhenIdle`'s
+ * Toucan's answer to the race inherent in steering: the turn can end between `steerWhenBusy`'s
  * `running.busy` check and the steering round trip. This opt-in asks the adapter to leave such a
  * follow-up host-owned - claude-agent-acp answers `promptRequired` without pushing the content
  * anywhere - so the prompt can go back through the one path that owns a turn lifecycle. An adapter
@@ -1443,7 +1443,23 @@ export interface AcpSessionManager {
    * turn as a failed send. This reports delivery only; the turn reports itself through events.
    */
   startPrompt(id: string, content: AgentPromptContent): AgentPromptResult
+  /**
+   * Prompts an idle session at once, and queues behind the turn in flight otherwise: the queued
+   * prompt starts as a turn of its own at the boundary (`PromptWakeGate`). It never steers. A
+   * steer is an interrupt: claude-agent-acp injects it at priority `now`, which aborts the running
+   * cycle, and Claude Code records the tool call it cut off - typically one still in a PreToolUse
+   * hook - as "The user doesn't want to take this action right now. STOP ...". Every prompt no
+   * human typed at this node (orchestrator wakes, orchestrator followups, usage and pacing
+   * notices, ticket-board steers) goes through here, so Toucan never interrupts a session in the
+   * human's name.
+   */
   promptWhenIdle(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
+  /**
+   * The human's own follow-up to a working session, from the desktop composer: steered into the
+   * turn in flight where the adapter supports it, otherwise `promptWhenIdle`. The steer interrupts
+   * the running cycle (see `promptWhenIdle`), which is what the human asked for by sending now.
+   */
+  steerWhenBusy(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
   setMode(id: string, modeId: string): Promise<AgentPromptResult>
   setModel(id: string, modelId: string): Promise<AgentPromptResult>
   setEffort(id: string, effortId: string): Promise<AgentPromptResult>
@@ -2217,6 +2233,13 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     return 'refusal' in started ? started.refusal : started.turn
   }
 
+  const promptWhenIdle = async (id: string, content: AgentPromptContent): Promise<AgentPromptResult> => {
+    const running = agents.get(id)
+    if (!running?.sessionId) return SESSION_NOT_READY
+    if (!running.wakeGate || !running.busy) return runPrompt(id, content)
+    return running.wakeGate.enqueue(content)
+  }
+
   return {
     async create(request, owner): Promise<AgentCreateResult> {
       // Refused before anything is spawned or subscribed: resuming a session and forking one are
@@ -2735,41 +2758,41 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       return { ok: true }
     },
 
-    async promptWhenIdle(id: string, content: AgentPromptContent): Promise<AgentPromptResult> {
+    promptWhenIdle,
+
+    async steerWhenBusy(id: string, content: AgentPromptContent): Promise<AgentPromptResult> {
       const running = agents.get(id)
-      if (!running?.sessionId) return SESSION_NOT_READY
-      if (!running.wakeGate) return runPrompt(id, content)
-      if (!running.busy) return runPrompt(id, content)
-      if (running.steeringSupport) {
-        const delivery = await deliverSteeredPrompt(
-          (method, params) => running.context.request<SteeringResponse, typeof params>(method, params),
-          running.sessionId,
-          content
-        )
-        // Injected into the turn in flight, so accepted here rather than through `beginTurn` - and
-        // only once the adapter has said so, since a published message cannot be taken back. The
-        // cost is that assistant text streamed during that round trip lands ahead of it in the
-        // shared transcript, where the desktop's optimistic bubble sits before it.
-        if (delivery.outcome === 'injected') {
-          publishUserMessage(running, content)
-          return { ok: true }
-        }
-        // The adapter kept its hands off the content because the turn it was meant for had ended,
-        // so this is no longer a follow-up to anything: it is an ordinary prompt, and it has to go
-        // through the one path that marks the session busy, publishes the message and settles a
-        // turn. It cannot call `runPrompt` outright, though - Toucan's own `session/prompt`
-        // response travels the same stream and may be a microtask behind this one, leaving `busy`
-        // briefly still set - so it parks on the same wake gate a steering-less adapter uses, and
-        // is flushed from here too for the case where the boundary has already passed. `flush` is
-        // a no-op while a delivery is in flight, so the two cannot double-send.
-        if (delivery.outcome === 'promptRequired') {
-          const queued = running.wakeGate.enqueue(content)
-          if (!running.busy) running.wakeGate.flush()
-          return queued
-        }
-        return delivery.result
+      if (!running?.sessionId || !running.wakeGate || !running.busy || !running.steeringSupport) {
+        return promptWhenIdle(id, content)
       }
-      return running.wakeGate.enqueue(content)
+      const { sessionId, wakeGate } = running
+      const delivery = await deliverSteeredPrompt(
+        (method, params) => running.context.request<SteeringResponse, typeof params>(method, params),
+        sessionId,
+        content
+      )
+      // Injected into the turn in flight, so accepted here rather than through `beginTurn` - and
+      // only once the adapter has said so, since a published message cannot be taken back. The
+      // cost is that assistant text streamed during that round trip lands ahead of it in the
+      // shared transcript, where the desktop's optimistic bubble sits before it.
+      if (delivery.outcome === 'injected') {
+        publishUserMessage(running, content)
+        return { ok: true }
+      }
+      // The adapter kept its hands off the content because the turn it was meant for had ended,
+      // so this is no longer a follow-up to anything: it is an ordinary prompt, and it has to go
+      // through the one path that marks the session busy, publishes the message and settles a
+      // turn. It cannot call `runPrompt` outright, though - Toucan's own `session/prompt`
+      // response travels the same stream and may be a microtask behind this one, leaving `busy`
+      // briefly still set - so it parks on the same wake gate a steering-less adapter uses, and
+      // is flushed from here too for the case where the boundary has already passed. `flush` is
+      // a no-op while a delivery is in flight, so the two cannot double-send.
+      if (delivery.outcome === 'promptRequired') {
+        const queued = wakeGate.enqueue(content)
+        if (!running.busy) wakeGate.flush()
+        return queued
+      }
+      return delivery.result
     },
 
     async setMode(id, modeId): Promise<AgentPromptResult> {

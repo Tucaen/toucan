@@ -453,7 +453,7 @@ test('a follow-up steered into a working turn is published as a user message whe
     const approval = await until(() =>
       remote.find((event): event is Extract<AgentEvent, { type: 'approval' }> => event.type === 'approval')
     )
-    assert.deepEqual(await manager.promptWhenIdle('node-1', 'and also lint'), { ok: true })
+    assert.deepEqual(await manager.steerWhenBusy('node-1', 'and also lint'), { ok: true })
     manager.resolveApproval('node-1', approval.approvalId, 'allow')
     await turn
 

@@ -79,11 +79,14 @@ export function registerAgentIpc(
     }
     return manager.create(request, event.sender)
   })
-  for (const channel of ['prompt', 'promptWhenIdle'] as const) {
-    ipc.handle(AGENT_CHANNELS[channel], (_event, id, content) =>
-      isString(id) && isPrompt(content) ? manager[channel](id, content) : INVALID_REQUEST
-    )
-  }
+  ipc.handle(AGENT_CHANNELS.prompt, (_event, id, content) =>
+    isString(id) && isPrompt(content) ? manager.prompt(id, content) : INVALID_REQUEST
+  )
+  // The renderer's `promptWhenIdle` is the human's composer sending to a working session: the one
+  // caller allowed to steer, since a steer interrupts the turn in flight in the human's name.
+  ipc.handle(AGENT_CHANNELS.promptWhenIdle, (_event, id, content) =>
+    isString(id) && isPrompt(content) ? manager.steerWhenBusy(id, content) : INVALID_REQUEST
+  )
   for (const channel of ['setMode', 'setModel', 'setEffort', 'authenticate', 'submitAuthCode'] as const) {
     ipc.handle(AGENT_CHANNELS[channel], (_event, id, value) =>
       isString(id) && isString(value) ? manager[channel](id, value) : INVALID_REQUEST

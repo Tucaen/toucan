@@ -172,7 +172,7 @@ Every spawn wakes you once its start is settled:
 
 `started` names the model, effort and any warnings the session came up with. `start-failed` names the reason and what was cleaned up: before the canvas opened the session, nothing is left; after it, the worktree and branch stay, and so does the node for the human.
 
-Events that arrive close together come as one message. The message names the event and where to read more; it never carries a ticket session's transcript. A message that arrives while you are working reaches you at your next safe boundary. A provider-pacing reopen wake (also sent when a machine session limit deferral reopens) explicitly asks you to reread `usage`, `status` and `plan show`; it is the retry signal for a deferred spawn. When the human resolves a pinned question in the UI, the wake is `[Toucan: user resolved Q<n>]` with their note, if any; reread `question list` and `status`, then continue the work that waited on it.
+Events that arrive close together come as one message. The message names the event and where to read more; it never carries a ticket session's transcript. A message that arrives while you are working reaches you as a new turn when your current one ends; it never interrupts the turn in flight. A provider-pacing reopen wake (also sent when a machine session limit deferral reopens) explicitly asks you to reread `usage`, `status` and `plan show`; it is the retry signal for a deferred spawn. When the human resolves a pinned question in the UI, the wake is `[Toucan: user resolved Q<n>]` with their note, if any; reread `question list` and `status`, then continue the work that waited on it.
 
 ## status
 
@@ -197,9 +197,8 @@ Events that arrive close together come as one message. The message names the eve
 `followup --ticket <id> --text <text>` sends the text to the ticket session and prints `{ ok: true, ticket, delivered }`:
 
 - `answered` - the session had a pending question; the text is its answer, in each question's free-text field. A required question that has only fixed options is refused and waits for the human.
-- `prompt` - the session was idle; the text starts a new turn.
-- `steered` - the session was working; the text reached the turn in flight.
-- `queued` - the session was working and takes the text when its turn ends.
+- `prompt` - the session was idle, or its turn ended within a few seconds; the text starts a new turn.
+- `queued` - the session was working and takes the text as its next turn when the current one ends. Toucan never puts it into the turn in flight, so a followup never cuts off the session's tool call.
 
 It never answers a tool-permission prompt. While a ticket session waits on one, `followup` is refused: that prompt waits for the human.
 

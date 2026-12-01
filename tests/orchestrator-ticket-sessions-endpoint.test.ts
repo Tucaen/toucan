@@ -281,10 +281,11 @@ test('followup prompts an idle ticket session and returns without waiting for it
   }
 })
 
-test('followup steers a working ticket session, and reports a queued one rather than waiting for the turn', async () => {
+test('followup queues behind a working ticket session, and reports queued rather than waiting for the turn', async () => {
   const { endpoint, grant, sent, setWhenIdle } = await spawned({ 'node-34': { status: 'working', questions: [] } })
   try {
-    assert.equal((await call(grant, 'followup', { ticket: '34', text: 'steer' })).body.delivered, 'steered')
+    // Settled inside the wait: the turn ended and the text ran as a prompt of its own.
+    assert.equal((await call(grant, 'followup', { ticket: '34', text: 'next turn' })).body.delivered, 'prompt')
     setWhenIdle(() => new Promise(() => undefined))
     assert.equal((await call(grant, 'followup', { ticket: '34', text: 'queued' })).body.delivered, 'queued')
     assert.deepEqual(

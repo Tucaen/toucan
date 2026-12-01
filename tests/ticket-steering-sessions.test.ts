@@ -12,8 +12,9 @@ import type { AgentProvider } from '../src/shared/agent-provider'
 
 /**
  * The whole loop against a live ACP session: an agent writes a file the ticket board cannot show,
- * Toucan notices through the same listing the board renders, and the agent hears about it - steered
- * into the open turn where the adapter supports that, queued as the next prompt where it does not.
+ * Toucan notices through the same listing the board renders, and the agent hears about it as its
+ * next prompt once the open turn ends - never steered into that turn, even where the adapter could
+ * take it, since a steer interrupts the session as if the human had stopped it.
  *
  * What is proved here and nowhere else is the attribution evidence itself: tool-call `locations`
  * survive the adapter boundary, resolve against the session's own working directory, and count
@@ -142,7 +143,7 @@ const received = (events: AgentEvent[]): string | undefined =>
       event.type === 'message' && event.text.startsWith('RECEIVED:')
   )?.text
 
-test('a session that wrote an unreadable ticket is steered mid-turn, naming only the file it wrote', async () => {
+test('a session that wrote an unreadable ticket hears about it after its turn, naming only the file it wrote', async () => {
   const appPath = mkdtempSync(join(tmpdir(), 'toucan-ticket-steer-claude-'))
   writingAdapter(appPath, 'claude', true)
   malformedTickets(appPath)
@@ -159,18 +160,20 @@ test('a session that wrote an unreadable ticket is steered mid-turn, naming only
     )
 
     await steering.check(appPath)
-    const message = await until(() => received(events))
-
-    assert.ok(message.includes(join(appPath, 'docs', 'tickets', 'To Tickets.md')))
-    assert.ok(!message.includes('Stray Notes.md'))
-    // The note it also wrote is a card, so it is not in the message however recently it was written.
-    assert.ok(!message.includes('hand-written.md'))
-    assert.ok(message.includes('`<lowercase-kebab-case>.md`'))
+    // Queued, although this adapter could take a steer: nothing reaches it while its turn is open.
+    assert.equal(received(events), undefined)
 
     const approval = events.find((event) => event.type === 'approval')
     assert.ok(approval && approval.type === 'approval')
     manager.resolveApproval('node-1', approval.approvalId, 'allow')
     await turn
+
+    const message = await until(() => received(events))
+    assert.ok(message.includes(join(appPath, 'docs', 'tickets', 'To Tickets.md')))
+    assert.ok(!message.includes('Stray Notes.md'))
+    // The note it also wrote is a card, so it is not in the message however recently it was written.
+    assert.ok(!message.includes('hand-written.md'))
+    assert.ok(message.includes('`<lowercase-kebab-case>.md`'))
   } finally {
     manager.killAll()
   }
@@ -203,7 +206,7 @@ test('a Codex session, whose adapter cannot steer, receives the same message as 
   }
 })
 
-test('two sessions in one checkout: only the one that wrote the file is steered', async () => {
+test('two sessions in one checkout: only the one that wrote the file is told', async () => {
   const appPath = mkdtempSync(join(tmpdir(), 'toucan-ticket-steer-two-'))
   writingAdapter(appPath, 'claude', true)
   malformedTickets(appPath)
@@ -221,15 +224,15 @@ test('two sessions in one checkout: only the one that wrote the file is steered'
     await until(() => manager.recentWrites().length > 0)
 
     await steering.check(appPath)
-    await until(() => received(events))
-
-    // node-2 ran nothing: a session sharing the checkout is not a suspect.
-    assert.equal(received(idleEvents), undefined)
 
     const approval = events.find((event) => event.type === 'approval')
     assert.ok(approval && approval.type === 'approval')
     manager.resolveApproval('node-1', approval.approvalId, 'allow')
     await turn
+    await until(() => received(events))
+
+    // node-2 ran nothing: a session sharing the checkout is not a suspect.
+    assert.equal(received(idleEvents), undefined)
   } finally {
     manager.killAll()
   }

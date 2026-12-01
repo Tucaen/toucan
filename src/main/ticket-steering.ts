@@ -21,10 +21,10 @@ export interface TicketSteeringOptions {
   /** Recent write locations across every live session; the only attribution evidence there is. */
   recentWrites(): readonly AgentFileWrite[]
   /**
-   * Delivers one message to one session - steered into a working turn where the adapter supports
-   * it, queued as the next prompt where it does not. Its promise settles at *delivery*, which for
-   * a queued message is the end of the turn in flight, so it is never awaited before the next
-   * check may run. A refusal is reported, never thrown.
+   * Delivers one message to one session - at once to an idle one, queued as the next prompt of a
+   * working one, never into the turn in flight (`promptWhenIdle`). Its promise settles at
+   * *delivery*, which for a queued message is the end of the turn in flight, so it is never awaited
+   * before the next check may run. A refusal is reported, never thrown.
    */
   steer(agentId: string, text: string): Promise<AgentPromptResult>
   log?(message: string): void
@@ -67,8 +67,8 @@ export function createTicketSteering(options: TicketSteeringOptions): TicketStee
     })
     const keep = decision.reported
     // Recorded before the message has landed, because "landed" can be the end of a turn that runs
-    // for minutes: a session steered mid-turn would otherwise be steered again by every watcher
-    // tick until it read the first one. A delivery that comes back refused undoes its own record.
+    // for minutes: a session told once would otherwise be told again by every watcher tick until
+    // it read the first one. A delivery that comes back refused undoes its own record.
     for (const steer of decision.steers) {
       for (const file of steer.files) keep.set(reportedTicketKey(steer.agentId, file.path), file.message)
     }

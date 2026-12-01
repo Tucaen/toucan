@@ -210,7 +210,7 @@ test('events a ticket session raised before its spawn returned are delivered onc
 })
 
 test('a wake for a working orchestrator is handed over at once and events meanwhile are not held behind it', async () => {
-  // promptWhenIdle on a working orchestrator steers the text in or queues it for the turn end, and
+  // promptWhenIdle on a working orchestrator queues the text for the turn end, and
   // its promise can stay open for that whole turn; the waker must neither wait on it nor drop what
   // arrives meanwhile.
   const delivered: string[] = []

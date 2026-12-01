@@ -40,7 +40,7 @@ export interface TicketBinding {
 }
 
 export interface OrchestrationWakerOptions {
-  /** Hands the prompt to the orchestrator: `promptWhenIdle`, which steers or queues a busy session. */
+  /** Hands the prompt to the orchestrator: `promptWhenIdle`, which queues behind a busy turn. */
   deliver(orchestratorNodeId: string, text: string): Promise<AgentPromptResult>
   /**
    * Looks up a session Toucan was not told about in this process - a ticket session resumed after

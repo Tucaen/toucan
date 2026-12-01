@@ -93,7 +93,7 @@ test('steering opts into the idle behavior that leaves an unqueueable follow-up 
 })
 
 test('a steering call that started a detached turn is refused rather than reported delivered', async () => {
-  // The race: the turn ends between `promptWhenIdle`'s busy check and the steering round trip. An
+  // The race: the turn ends between `steerWhenBusy`'s busy check and the steering round trip. An
   // adapter that ignores the `promptRequired` opt-in starts a turn of its own, and that turn has
   // no `session/prompt` response and no terminal notification Toucan can settle on - so reporting
   // `ok` would leave a session showing ready while the agent works, with `beginTurn` free to
@@ -165,7 +165,7 @@ test('a follow-up the adapter leaves host-owned runs as a turn of its own, with 
     // A turn the adapter holds open, so the follow-up below takes the steering path - and the
     // adapter ends it while answering, which is the race the `promptRequired` opt-in exists for.
     assert.equal(manager.startPrompt('steered-node', 'long job').ok, true)
-    assert.deepEqual(await manager.promptWhenIdle('steered-node', 'and also this'), { ok: true })
+    assert.deepEqual(await manager.steerWhenBusy('steered-node', 'and also this'), { ok: true })
 
     const followUp = events.filter((event) => event.type === 'message' && event.text === 'and also this')
     assert.equal(followUp.length, 1, 'the re-run follow-up is published exactly once')
@@ -191,7 +191,7 @@ test('a follow-up the adapter answered with startedNewTurn is refused, leaving n
     events.length = 0
 
     assert.equal(manager.startPrompt('detached-node', 'long job').ok, true)
-    const refused = await manager.promptWhenIdle('detached-node', 'and also this')
+    const refused = await manager.steerWhenBusy('detached-node', 'and also this')
 
     assert.equal(refused.ok, false)
     assert.match(refused.message ?? '', /new turn/i)
@@ -204,6 +204,63 @@ test('a follow-up the adapter answered with startedNewTurn is refused, leaving n
     const concurrent = await manager.prompt('detached-node', 'second prompt')
     assert.equal(concurrent.ok, false)
     assert.match(concurrent.message ?? '', /busy/i)
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a prompt Toucan sends a working Claude session waits for the turn instead of steering into it', async () => {
+  // An orchestrator wake, a followup or a ticket-board notice, on an adapter that could take a
+  // steer: why it must not is `AcpSessionManager.promptWhenIdle`'s docblock.
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-no-steer-'))
+  installScriptedAdapter(appPath, 'claude-agent-acp', {
+    meta: { steering: { supported: true } },
+    prelude: 'let prompts = 0',
+    handleRequest: `
+  if (request.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'claude-session' } })
+    return
+  }
+  if (request.method === 'session/prompt') {
+    prompts += 1
+    if (prompts === 1) {
+      setTimeout(() => send({ jsonrpc: '2.0', id: request.id, result: { stopReason: 'end_turn' } }), 50)
+      return
+    }
+    send({ jsonrpc: '2.0', id: request.id, result: { stopReason: 'end_turn' } })
+    return
+  }
+  if (request.method === '_session/steering') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'claude-session',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STEERED' } } } })
+    send({ jsonrpc: '2.0', id: request.id, result: { outcome: 'injected' } })
+  }`
+  })
+  const events: AgentEvent[] = []
+  const manager = createAcpSessionManager({ appPath })
+
+  try {
+    const created = await manager.create({ id: 'claude-orchestrator', provider: 'claude', cwd: appPath }, owner(events))
+    assert.equal(created.status, 'ready')
+    events.length = 0
+
+    assert.equal(manager.startPrompt('claude-orchestrator', 'working turn').ok, true)
+    assert.deepEqual(await manager.promptWhenIdle('claude-orchestrator', 'ticket 1 completed'), { ok: true })
+
+    assert.equal(
+      events.some((event) => event.type === 'message' && event.text === 'STEERED'),
+      false,
+      'no _session/steering request reaches the adapter'
+    )
+    // Its own turn, started once the first one had ended: never inside the turn it would have cut.
+    const boundaries = events.flatMap((event) =>
+      event.type === 'turn_complete'
+        ? ['turn_complete']
+        : event.type === 'message' && event.role === 'user'
+          ? [event.text]
+          : []
+    )
+    assert.deepEqual(boundaries, ['working turn', 'turn_complete', 'ticket 1 completed', 'turn_complete'])
   } finally {
     manager.killAll()
   }
