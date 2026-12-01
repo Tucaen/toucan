@@ -279,6 +279,60 @@ test('a persisted machine deferral is restored after a restart even with usage e
   second.close()
 })
 
+test('replacing an attempt at the cap nets zero: the replaced session is not counted', async () => {
+  const records = createOrchestrationStore({ directory: mkdtempSync(join(tmpdir(), 'toucan-machine-replace-')) })
+  const claude = planRecord('claude', 'claude-a')
+  await put(records, claude)
+  const coordinator = createOrchestrationPacingCoordinator({
+    records,
+    usage: providerUsage(),
+    enabled: false,
+    activeTicketSessions: () => 0,
+    activeMachineTicketSessions: (excludeNodeId) => (excludeNodeId === 'stuck-node' ? 1 : 2),
+    maxActiveTicketSessions: 2,
+    wake: async () => ({ ok: true }),
+    now: () => NOW
+  })
+
+  assert.equal((await coordinator.admit({ key: claude, orchestratorNodeId: 'captain' })).admitted, false)
+  const replacing = await coordinator.admit({
+    key: claude,
+    orchestratorNodeId: 'captain',
+    replacingNodeId: 'stuck-node'
+  })
+  assert.equal(replacing.admitted, true)
+  coordinator.close()
+})
+
+test('a slot freed between the count and the waiter registration still reopens the deferral', async () => {
+  const records = createOrchestrationStore({ directory: mkdtempSync(join(tmpdir(), 'toucan-machine-lost-signal-')) })
+  const claude = planRecord('claude', 'claude-a')
+  await put(records, claude)
+  let counts = 0
+  const wakes: string[] = []
+  const coordinator = createOrchestrationPacingCoordinator({
+    records,
+    usage: providerUsage(),
+    enabled: false,
+    activeTicketSessions: () => 0,
+    // Full for the admission's own count; the session ends before anyone listens for it.
+    activeMachineTicketSessions: () => (counts++ === 0 ? 1 : 0),
+    maxActiveTicketSessions: 1,
+    wake: async (_nodeId, prompt) => {
+      wakes.push(prompt)
+      return { ok: true }
+    },
+    now: () => NOW
+  })
+
+  assert.equal((await coordinator.admit({ key: claude, orchestratorNodeId: 'captain' })).admitted, false)
+  await coordinator.idle()
+
+  assert.equal(wakes.length, 1)
+  assert.equal((await records.read(claude))?.pacing, undefined)
+  coordinator.close()
+})
+
 function fakeSpawner(): TicketSpawner & { calls: TicketSpawnRequest[] } {
   const calls: TicketSpawnRequest[] = []
   return {
@@ -393,6 +447,7 @@ test('--force does not bypass the machine limit and leaves a reactive pause in p
     const refused = await call(grant, 'spawn', { ...spawn3, force: true, reason: 'user asked to start now' })
     assert.equal(refused.status, 429)
     assert.equal(refused.body.reason, 'machine_session_limit_reached')
+    assert.match(refused.body.error ?? '', /paused, so the refusal is not held and no wake follows/)
     assert.equal(spawner.calls.length, 0)
     assert.deepEqual(resumed, [], 'a refused forced spawn must not resume the usage pause')
     assert.equal((await records.read(key))?.spawnCount, undefined)

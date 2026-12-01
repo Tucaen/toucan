@@ -284,6 +284,20 @@ const refused = (status: number, error: string): Reply => ({ status, body: { ok:
  * A refused spawn reservation. Reaching the spawn budget is no failure of the call: `budgetReached`
  * tells the orchestrator to end its turn and wait for the human's Continue.
  */
+/**
+ * The refusal text for a spawn the machine session limit deferred. A paused orchestration holds no
+ * deferral (a reactive pause owns its own resume wake), so a forced spawn refused there gets no wake.
+ */
+const machineDeferralMessage = (machine: { active: number; limit: number }, paused: boolean): string =>
+  `spawn deferred by the machine session limit: ${machine.active} of ${machine.limit} ticket sessions are live ` +
+  'on this machine (every provider and project). `--force` does not bypass it, because it guards the hardware, ' +
+  'not the usage window. ' +
+  (paused
+    ? 'This orchestration is paused, so the refusal is not held and no wake follows for it: end the turn and ' +
+      'spawn with --force again once a session has ended or the pause has lifted. '
+    : 'End the turn; Toucan wakes you when a session ends. ') +
+  'Do not sleep or poll'
+
 const reservationRefusal = (reservation: SpawnReservation & { error: string }): Reply =>
   reservation.budgetReached
     ? { status: 429, body: { ok: false, error: reservation.error, budgetReached: true } }
@@ -755,10 +769,16 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
       ? { ticketId: request.ticketId, by: grant.nodeId, at: now(), reason: request.forceReason! }
       : undefined
     if (!pacingEnforced && !forced) logSpawnPacing(grant.provider)
+    // The attempt `--replace` stops once admitted: it must not count against the machine limit.
+    const admissionRequest = {
+      key,
+      orchestratorNodeId: grant.nodeId,
+      ...(request.replace ? { replacingNodeId: duplicateAttempt(planned)?.nodeId } : {})
+    }
     const admission = forced
-      ? await pacingCoordinator?.force({ key, orchestratorNodeId: grant.nodeId })
+      ? await pacingCoordinator?.force(admissionRequest)
       : pacingCoordinator
-        ? await pacingCoordinator.admit({ key, orchestratorNodeId: grant.nodeId })
+        ? await pacingCoordinator.admit(admissionRequest)
         : undefined
     if (admission && !admission.admitted) {
       return {
@@ -766,10 +786,7 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         body: {
           ok: false,
           error: admission.machine
-            ? `spawn deferred by the machine session limit: ${admission.machine.active} of ${admission.machine.limit} ` +
-              'ticket sessions are live on this machine (every provider and project). `--force` does not bypass it, ' +
-              'because it guards the hardware, not the usage window. End the turn; Toucan wakes you when a session ends. ' +
-              'Do not sleep or poll'
+            ? machineDeferralMessage(admission.machine, current.lifecycle?.status === 'paused')
             : `spawn deferred by provider pacing (${admission.state}: ${admission.reason}). Weigh \`outlook\`: ` +
               'if the window will not run out before its reset with one more session working, spawn again with ' +
               '--force --reason <why>; otherwise end the turn and Toucan wakes you after a fresh recheck. ' +

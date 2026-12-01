@@ -51,14 +51,19 @@ export function createProviderWideTicketSessionCounter(options: {
 /**
  * Live ticket sessions on this machine - every provider, every project - for the machine-wide
  * session limit. Idle sessions count: each holds its CLI process and memory until it exits.
+ * `excludeNodeId` leaves one session out: the attempt a `spawn --replace` is about to stop.
  */
 export function createMachineWideTicketSessionCounter(options: {
   workspace: Pick<WorkspaceStore, 'load'>
   broker: Pick<AgentEventBroker, 'snapshot'>
-}): () => Promise<number> {
-  return async () => {
+}): (excludeNodeId?: string) => Promise<number> {
+  return async (excludeNodeId) => {
     const nodes = (await options.workspace.load()).state?.nodes ?? []
-    return activeOrchestratedTicketSessionCount(nodes, undefined, (nodeId) => options.broker.snapshot(nodeId)?.status)
+    return activeOrchestratedTicketSessionCount(
+      nodes.filter((node) => node.id !== excludeNodeId),
+      undefined,
+      (nodeId) => options.broker.snapshot(nodeId)?.status
+    )
   }
 }
 
