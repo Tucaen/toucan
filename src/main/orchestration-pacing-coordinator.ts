@@ -8,6 +8,7 @@ import {
   type OrchestrationRecord
 } from '../shared/orchestration'
 import {
+  decideMachineSessionLimit,
   decideOrchestrationPacing,
   type OrchestrationPacingPolicy,
   type OrchestrationPacingRecommendation,
@@ -26,6 +27,8 @@ export type OrchestrationPacingAdmission =
       state: 'drain' | 'pause'
       reason: OrchestrationPacingRecommendation['reason']
       retryAt?: number
+      /** Present when the machine-wide session limit deferred it: live sessions against the cap. */
+      machine?: { active: number; limit: number }
     }
 
 export interface OrchestrationPacingCoordinatorOptions {
@@ -34,6 +37,13 @@ export interface OrchestrationPacingCoordinatorOptions {
   /** The enforcement switch. Shadow recommendations remain available when this is false. */
   enabled: boolean
   activeTicketSessions(provider: AgentProvider): number | Promise<number>
+  /**
+   * Live ticket sessions on this machine - every provider and project. With
+   * `maxActiveTicketSessions` it is the hardware guard, applied whether or not `enabled`; either
+   * absent means no machine limit (tests that predate it).
+   */
+  activeMachineTicketSessions?(): number | Promise<number>
+  maxActiveTicketSessions?: number
   wake(orchestratorNodeId: string, prompt: string): Promise<AgentPromptResult>
   policy?: OrchestrationPacingPolicy
   changed?(record: OrchestrationRecord): void
@@ -47,16 +57,19 @@ export interface OrchestrationPacingCoordinatorOptions {
 export interface OrchestrationPacingCoordinator {
   admit(request: { key: OrchestrationKey; orchestratorNodeId: string }): Promise<OrchestrationPacingAdmission>
   /**
-   * Admits a `spawn --force` without consulting the curve or any usage reading. It clears this
+   * Admits a `spawn --force` without consulting the usage curve or any usage reading. It clears this
    * orchestration's pending deferral first - so its reopen wake can no longer fire - and holds the
-   * same provisional slot as `admit`.
+   * same provisional slot as `admit`. The machine-wide session limit is a hardware guard, not a
+   * usage guard, so force does not bypass it: at the limit the spawn is deferred like any other.
    */
-  force(request: { key: OrchestrationKey }): Promise<{ admitted: true; release(): void }>
+  force(request: { key: OrchestrationKey; orchestratorNodeId: string }): Promise<OrchestrationPacingAdmission>
   recommend(provider: AgentProvider, usage: ProviderUsageReadResult): Promise<OrchestrationPacingRecommendation>
   /** Re-registers a record's durable deferral after a Toucan restart. */
   restore(key: OrchestrationKey, orchestratorNodeId: string): Promise<void>
   /** A provider ticket entered or left the live provider-wide count. */
   activityChanged(provider: AgentProvider): void
+  /** A ticket session on this machine ended or closed: a deferral waiting on the machine limit may reopen. */
+  machineActivityChanged(): void
   /** Retries a reopening wake that arrived before the orchestrator session was ready. */
   ready(orchestratorNodeId: string): void
   idle(): Promise<void>
@@ -74,6 +87,8 @@ interface DeferredOrchestration {
 
 const keyId = (key: OrchestrationKey): string => `${key.provider}:${key.conversationId}`
 const nowIso = (now: number): string => new Date(now).toISOString()
+const isMachineLimit = (recommendation: OrchestrationPacingRecommendation): boolean =>
+  recommendation.reason === 'machine_session_limit_reached'
 const DEFAULT_EXPIRED_RESET_RETRY_MS = 30_000
 const MIN_EXPIRED_RESET_RETRY_MS = 1_000
 const MAX_EXPIRED_RESET_RETRY_MS = 5 * 60_000
@@ -124,6 +139,9 @@ export function createOrchestrationPacingCoordinator(
   const deferred = new Map<AgentProvider, Map<string, DeferredOrchestration>>()
   const timers = new Map<AgentProvider, () => void>()
   const rechecks = new Map<AgentProvider, Promise<void>>()
+  /** Providers asked to recheck while one was running; it may have counted before the change. */
+  const recheckAgain = new Set<AgentProvider>()
+  let machineChain: Promise<void> = Promise.resolve()
   const inFlight = new Set<Promise<unknown>>()
   let closed = false
 
@@ -147,12 +165,38 @@ export function createOrchestrationPacingCoordinator(
     return current
   }
 
+  /**
+   * The machine limit spans providers, which the per-provider queues do not serialize: its check and
+   * the provisional slot that follows it run in one queue so two providers cannot both take the last slot.
+   */
+  const machineSerial = <T>(operation: () => T | Promise<T>): Promise<T> => {
+    const current = machineChain.catch(() => undefined).then(operation)
+    machineChain = current.then(
+      () => undefined,
+      () => undefined
+    )
+    return current
+  }
+
+  const provisionalAdmissions = (): number => [...pendingAdmissions.values()].reduce((sum, count) => sum + count, 0)
+
+  /** The limit's verdict, or undefined below it (or without one). A failed count fails open. */
+  const machineLimited = async (
+    freshness: OrchestrationUsageFreshness
+  ): Promise<OrchestrationPacingRecommendation | undefined> => {
+    const limit = options.maxActiveTicketSessions
+    if (limit === undefined || !options.activeMachineTicketSessions) return undefined
+    const live = await Promise.resolve(options.activeMachineTicketSessions()).catch(() => 0)
+    return decideMachineSessionLimit({ active: Math.max(0, live) + provisionalAdmissions(), limit, freshness })
+  }
+
   const activeCount = async (provider: AgentProvider): Promise<number> => {
     const live = await Promise.resolve(options.activeTicketSessions(provider)).catch(() => 0)
     return Math.max(0, live) + (pendingAdmissions.get(provider) ?? 0)
   }
 
-  const decide = async (
+  /** The usage curve alone; the machine limit is layered on by `decide` and applied by admission. */
+  const decideUsage = async (
     provider: AgentProvider,
     result: ProviderUsageReadResult
   ): Promise<OrchestrationPacingRecommendation> =>
@@ -166,6 +210,30 @@ export function createOrchestrationPacingCoordinator(
       },
       options.policy
     )
+
+  /**
+   * The full recommendation: the usage curve first, then the machine limit where the curve allows
+   * the spawn. Without a usage reading (enforcement off) only the machine limit speaks.
+   */
+  const decide = async (
+    provider: AgentProvider,
+    result: ProviderUsageReadResult | undefined
+  ): Promise<OrchestrationPacingRecommendation> => {
+    const usage = result ? await decideUsage(provider, result) : undefined
+    if (usage && usage.state !== 'unrestricted') return usage
+    const machine = await machineLimited(result ? freshness(result) : 'unavailable')
+    return (
+      machine ??
+      usage ?? {
+        action: 'spawn',
+        state: 'unrestricted',
+        reason: 'no_five_hour_window',
+        constrainingWindow: 'none',
+        freshness: 'unavailable',
+        activeTicketSessions: await activeCount(provider)
+      }
+    )
+  }
 
   const schedulableDeferral = (recommendation: OrchestrationPacingRecommendation): OrchestrationPacingRecommendation =>
     recommendation.state === 'pause' && recommendation.resetsAt !== undefined && recommendation.resetsAt <= now()
@@ -184,7 +252,10 @@ export function createOrchestrationPacingCoordinator(
           provider,
           state: recommendation.state,
           reason: recommendation.reason,
-          ...(recommendation.resetsAt !== undefined ? { retryAt: recommendation.resetsAt } : {})
+          ...(recommendation.resetsAt !== undefined ? { retryAt: recommendation.resetsAt } : {}),
+          ...(isMachineLimit(recommendation) && options.maxActiveTicketSessions !== undefined
+            ? { machine: { active: recommendation.activeTicketSessions, limit: options.maxActiveTicketSessions } }
+            : {})
         }
 
   const updateRecord = async (
@@ -278,9 +349,12 @@ export function createOrchestrationPacingCoordinator(
   }
 
   const recheck = async (provider: AgentProvider): Promise<void> => {
-    const reading = options.usage
-      .readProvider(provider, { force: true })
-      .catch((): ProviderUsageReadResult => ({ state: 'failed' }))
+    // With enforcement off nothing reads usage: only the machine limit can hold a deferral.
+    const reading = options.enabled
+      ? options.usage
+          .readProvider(provider, { force: true })
+          .catch((): ProviderUsageReadResult => ({ state: 'failed' }))
+      : Promise.resolve(undefined)
     const reopening = await serial(provider, async () => {
       const result = await reading
       const recommendation = schedulableDeferral(await decide(provider, result))
@@ -333,20 +407,57 @@ export function createOrchestrationPacingCoordinator(
         if (remaining === 0) pendingAdmissions.delete(key.provider)
         else pendingAdmissions.set(key.provider, remaining)
         requestRecheck(key.provider)
+        requestMachineRechecks()
       }
     }
   }
 
+  /**
+   * The last step of every admission, forced or not: under the machine queue, either defer for the
+   * machine limit or take the provisional slot. `beforeAdmit` runs only when a slot is taken.
+   */
+  const admitUnderMachineLimit = (
+    key: OrchestrationKey,
+    orchestratorNodeId: string,
+    readFreshness: OrchestrationUsageFreshness,
+    beforeAdmit?: () => Promise<void>
+  ): Promise<OrchestrationPacingAdmission> =>
+    machineSerial(async (): Promise<OrchestrationPacingAdmission> => {
+      const limited = await machineLimited(readFreshness)
+      if (limited) {
+        options.log?.(
+          `machine session limit spawn provider=${key.provider} active=${limited.activeTicketSessions} limit=${options.maxActiveTicketSessions}`
+        )
+        await remember(key, orchestratorNodeId, limited)
+        arm(key.provider)
+        return admissionFrom(key.provider, limited)!
+      }
+      await beforeAdmit?.()
+      return admitted(key)
+    })
+
   function requestRecheck(provider: AgentProvider): void {
-    if (closed || deferred.get(provider)?.size === undefined || rechecks.has(provider)) return
+    if (closed || deferred.get(provider)?.size === undefined) return
+    if (rechecks.has(provider)) {
+      recheckAgain.add(provider)
+      return
+    }
     const request = track(
       recheck(provider).catch((error: unknown) => {
         options.log?.(`provider pacing recheck failed: ${String(error)}`)
       })
     ).finally(() => {
       if (rechecks.get(provider) === request) rechecks.delete(provider)
+      if (recheckAgain.delete(provider)) requestRecheck(provider)
     })
     rechecks.set(provider, request)
+  }
+
+  /** Rechecks every provider holding a deferral that waits on the machine limit. */
+  function requestMachineRechecks(): void {
+    for (const [provider, waiters] of deferred) {
+      if ([...waiters.values()].some((waiter) => isMachineLimit(waiter.recommendation))) requestRecheck(provider)
+    }
   }
 
   return {
@@ -355,85 +466,98 @@ export function createOrchestrationPacingCoordinator(
     },
 
     async admit({ key, orchestratorNodeId }) {
-      if (!options.enabled) {
-        await serial(key.provider, async () => {
-          const waiter = deferred.get(key.provider)?.get(keyId(key))
-          if (waiter) forget(waiter)
-          const record = await updateRecord(key, (current) => clearOrchestrationPacing(current, nowIso(now())))
-          if (record) options.changed?.(record)
-        })
-        return { admitted: true, release: () => undefined }
+      // A usage deferral this process holds answers a retry with the same refusal. It cannot turn the
+      // CLI into a second usage poller, replace the reset timer or enqueue another wake. A machine
+      // deferral is never answered from memory: its count is cheap and a freed slot must be seen.
+      if (options.enabled) {
+        const remembered = deferred.get(key.provider)?.get(keyId(key))
+        if (remembered && !isMachineLimit(remembered.recommendation)) {
+          const rememberedAdmission = admissionFrom(key.provider, remembered.recommendation)
+          if (rememberedAdmission) return rememberedAdmission
+        }
+        const persistedDeferral = pacingDeferral(await options.records.read(key))
+        if (persistedDeferral && persistedDeferral.reason !== 'machine_session_limit_reached') {
+          const persistedAdmission = admissionFrom(key.provider, recommendationFrom(persistedDeferral))
+          if (persistedAdmission) return persistedAdmission
+        }
       }
-
-      // A caller retrying an already-deferred spawn receives the same refusal. It cannot turn the
-      // CLI into a second usage poller, replace the reset timer or enqueue another wake.
-      const remembered = deferred.get(key.provider)?.get(keyId(key))
-      const rememberedAdmission = remembered ? admissionFrom(key.provider, remembered.recommendation) : undefined
-      if (rememberedAdmission) return rememberedAdmission
-      const persisted = await options.records.read(key)
-      const persistedDeferral = pacingDeferral(persisted)
-      const persistedAdmission = persistedDeferral
-        ? admissionFrom(key.provider, recommendationFrom(persistedDeferral))
-        : undefined
-      if (persistedAdmission) return persistedAdmission
 
       // Start the provider read before entering the provider queue. Concurrent calls therefore join
       // ProviderUsage's in-flight request, while the decisions that consume it remain serialized.
-      const reading = options.usage
-        .readProvider(key.provider, { force: true })
-        .catch((): ProviderUsageReadResult => ({ state: 'failed' }))
+      const reading = options.enabled
+        ? options.usage
+            .readProvider(key.provider, { force: true })
+            .catch((): ProviderUsageReadResult => ({ state: 'failed' }))
+        : undefined
       return serial(key.provider, async (): Promise<OrchestrationPacingAdmission> => {
-        const existing = deferred.get(key.provider)?.get(keyId(key))
-        const existingAdmission = existing ? admissionFrom(key.provider, existing.recommendation) : undefined
-        if (existingAdmission) return existingAdmission
-        const recommendation = schedulableDeferral(await decide(key.provider, await reading))
-        options.log?.(
-          `enforced pacing spawn provider=${key.provider} state=${recommendation.state} freshness=${recommendation.freshness} ` +
-            `active=${recommendation.activeTicketSessions} reason=${recommendation.reason} window=${recommendation.constrainingWindow}`
-        )
-        if (recommendation.state !== 'unrestricted') {
-          await remember(key, orchestratorNodeId, recommendation)
-          arm(key.provider)
-          return admissionFrom(key.provider, recommendation)!
+        let readFreshness: OrchestrationUsageFreshness = 'unavailable'
+        if (reading) {
+          const existing = deferred.get(key.provider)?.get(keyId(key))
+          const existingAdmission =
+            existing && !isMachineLimit(existing.recommendation)
+              ? admissionFrom(key.provider, existing.recommendation)
+              : undefined
+          if (existingAdmission) return existingAdmission
+          const result = await reading
+          readFreshness = freshness(result)
+          const recommendation = schedulableDeferral(await decideUsage(key.provider, result))
+          options.log?.(
+            `enforced pacing spawn provider=${key.provider} state=${recommendation.state} freshness=${recommendation.freshness} ` +
+              `active=${recommendation.activeTicketSessions} reason=${recommendation.reason} window=${recommendation.constrainingWindow}`
+          )
+          if (recommendation.state !== 'unrestricted') {
+            await remember(key, orchestratorNodeId, recommendation)
+            arm(key.provider)
+            return admissionFrom(key.provider, recommendation)!
+          }
+        } else {
+          // Enforcement off: a usage deferral left in the record has no waiter and must not linger.
+          const waiter = deferred.get(key.provider)?.get(keyId(key))
+          if (waiter && !isMachineLimit(waiter.recommendation)) forget(waiter)
+          const record = await updateRecord(key, (current) =>
+            pacingDeferral(current)?.reason === 'machine_session_limit_reached'
+              ? current
+              : clearOrchestrationPacing(current, nowIso(now()))
+          )
+          if (record) options.changed?.(record)
         }
 
-        return admitted(key)
+        return admitUnderMachineLimit(key, orchestratorNodeId, readFreshness)
       })
     },
 
-    async force({ key }) {
-      return serial(key.provider, async () => {
-        // A deferral this process holds no waiter for (restored late, or enforcement off) is
-        // cleared here; `admitted` drops the in-memory waiter and its reopen wake.
-        let cleared = false
-        const record = await updateRecord(key, (current) => {
-          const next = clearOrchestrationPacing(current, nowIso(now()))
-          cleared = next !== current
-          return next
+    async force({ key, orchestratorNodeId }) {
+      return serial(key.provider, () =>
+        admitUnderMachineLimit(key, orchestratorNodeId, 'unavailable', async () => {
+          // A deferral this process holds no waiter for (restored late, or enforcement off) is
+          // cleared here; `admitted` drops the in-memory waiter and its reopen wake.
+          let cleared = false
+          const record = await updateRecord(key, (current) => {
+            const next = clearOrchestrationPacing(current, nowIso(now()))
+            cleared = next !== current
+            return next
+          })
+          if (cleared && record) options.changed?.(record)
+          options.log?.(`forced pacing spawn provider=${key.provider}`)
         })
-        if (cleared && record) options.changed?.(record)
-        options.log?.(`forced pacing spawn provider=${key.provider}`)
-        return admitted(key)
-      })
+      )
     },
 
     async restore(key, orchestratorNodeId) {
       if (closed) return
-      if (!options.enabled) {
-        await serial(key.provider, async () => {
-          let cleared = false
-          const record = await updateRecord(key, (current) => {
-            if (!pacingDeferral(current)) return current
-            cleared = true
-            return clearOrchestrationPacing(current, nowIso(now()))
-          })
-          if (cleared && record) options.changed?.(record)
-        })
-        return
-      }
       const record = await options.records.read(key)
       const pacing = pacingDeferral(record)
       if (!pacing || record?.lifecycle !== undefined) return
+      // Without enforcement a usage deferral is stale, but a machine-limit one is still true.
+      if (!options.enabled && pacing.reason !== 'machine_session_limit_reached') {
+        await serial(key.provider, async () => {
+          const updated = await updateRecord(key, (current) =>
+            pacingDeferral(current) ? clearOrchestrationPacing(current, nowIso(now())) : current
+          )
+          if (updated) options.changed?.(updated)
+        })
+        return
+      }
       await serial(key.provider, () => {
         let providerWaiters = deferred.get(key.provider)
         if (!providerWaiters) {
@@ -455,6 +579,11 @@ export function createOrchestrationPacingCoordinator(
 
     activityChanged(provider) {
       requestRecheck(provider)
+      requestMachineRechecks()
+    },
+
+    machineActivityChanged() {
+      requestMachineRechecks()
     },
 
     ready(orchestratorNodeId) {

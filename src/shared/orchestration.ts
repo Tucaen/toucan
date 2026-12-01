@@ -2,6 +2,7 @@ import { isAgentProvider, type AgentProvider } from './agent-provider'
 import {
   ORCHESTRATION_PACING_REASONS,
   type OrchestrationPacingRecommendation,
+  type OrchestrationPacingConstrainingWindow,
   type OrchestrationPacingReason,
   type OrchestrationUsageFreshness
 } from './orchestration-pacing-types'
@@ -191,7 +192,7 @@ export type OrchestrationLifecycle =
 export interface OrchestrationPacingDeferral {
   state: 'drain' | 'pause'
   reason: OrchestrationPacingReason
-  constrainingWindow: 'five_hour' | 'usage_freshness' | 'none'
+  constrainingWindow: OrchestrationPacingConstrainingWindow
   freshness: OrchestrationUsageFreshness
   activeTicketSessions: number
   retryAt?: number
@@ -920,6 +921,7 @@ function isOrchestrationPacingDeferral(value: unknown): value is OrchestrationPa
     ORCHESTRATION_PACING_REASONS.includes(value.reason as OrchestrationPacingReason) &&
     (value.constrainingWindow === 'five_hour' ||
       value.constrainingWindow === 'usage_freshness' ||
+      value.constrainingWindow === 'machine_sessions' ||
       value.constrainingWindow === 'none') &&
     (value.freshness === 'fresh' || value.freshness === 'stale' || value.freshness === 'unavailable') &&
     isNonNegativeInteger(value.activeTicketSessions) &&

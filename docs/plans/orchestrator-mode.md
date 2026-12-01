@@ -202,6 +202,9 @@ changing provider, model, effort or billing selection, while `fiveHour` and `una
 adjust the two thresholds and reserve. Toucan writes the defaults on first start and reads the file
 at startup; edits apply after restart. An invalid file is logged and safely disables proactive
 enforcement rather than silently substituting thresholds the user did not choose. The file
+also carries `maxActiveTicketSessions`, a machine-wide cap on live ticket sessions (all providers
+and projects) that is applied even when `enabled` is `false`, is not bypassed by `spawn --force`, and
+defaults to `max(2, cores - 1)` when absent or `null`. The file
 deliberately has no project override because projects sharing one provider must not contend under
 different policies.
 

@@ -144,6 +144,8 @@ export interface OrchestratorEndpoint {
   nodeHoldingOrchestration(key: OrchestrationKey): string | undefined
   /** Re-evaluates deferred work after a provider ticket enters or leaves the live count. */
   pacingActivityChanged(provider: AgentProvider): void
+  /** A session on this machine ended or closed; a spawn deferred by the machine session limit may reopen. */
+  machineSessionsChanged(): void
   /** Retries a coalesced pacing wake when its orchestrator session becomes ready. */
   pacingSessionReady(nodeId: string): void
   /** Settles once every spawn's start running so far has settled and been recorded; for tests. */
@@ -202,6 +204,12 @@ export interface OrchestratorEndpointOptions {
    */
   pacing?: {
     activeTicketSessions(provider: AgentProvider): number | Promise<number>
+    /**
+     * Live ticket sessions on the whole machine, every provider and project, with the cap on them:
+     * the hardware guard, applied even when `enforce` is off and never bypassed by `--force`.
+     */
+    activeMachineTicketSessions?(): number | Promise<number>
+    maxActiveTicketSessions?: number
     /** Mid-turn sessions by kind, for the outlook `usage` and a deferral show the orchestrator. */
     workingSessions?(provider: AgentProvider): WorkingSessions | Promise<WorkingSessions>
     policy?: OrchestrationPacingPolicy
@@ -324,6 +332,8 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
           usage: options.providerUsage,
           enabled: pacingEnforced,
           activeTicketSessions: options.pacing.activeTicketSessions,
+          activeMachineTicketSessions: options.pacing.activeMachineTicketSessions,
+          maxActiveTicketSessions: options.pacing.maxActiveTicketSessions,
           wake:
             options.pacing.wake ??
             (() => Promise.resolve({ ok: false, message: 'the orchestrator session is not ready', undelivered: true })),
@@ -744,13 +754,9 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
     const forced: OrchestrationPacingForced | undefined = request.force
       ? { ticketId: request.ticketId, by: grant.nodeId, at: now(), reason: request.forceReason! }
       : undefined
-    if (forced && current.lifecycle?.status === 'paused') {
-      await options.resumePaused?.(key, grant.nodeId)
-    }
-
     if (!pacingEnforced && !forced) logSpawnPacing(grant.provider)
     const admission = forced
-      ? await pacingCoordinator?.force({ key })
+      ? await pacingCoordinator?.force({ key, orchestratorNodeId: grant.nodeId })
       : pacingCoordinator
         ? await pacingCoordinator.admit({ key, orchestratorNodeId: grant.nodeId })
         : undefined
@@ -759,16 +765,21 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         status: 429,
         body: {
           ok: false,
-          error:
-            `spawn deferred by provider pacing (${admission.state}: ${admission.reason}). Weigh \`outlook\`: ` +
-            'if the window will not run out before its reset with one more session working, spawn again with ' +
-            '--force --reason <why>; otherwise end the turn and Toucan wakes you after a fresh recheck. ' +
-            'Do not sleep or poll',
+          error: admission.machine
+            ? `spawn deferred by the machine session limit: ${admission.machine.active} of ${admission.machine.limit} ` +
+              'ticket sessions are live on this machine (every provider and project). `--force` does not bypass it, ' +
+              'because it guards the hardware, not the usage window. End the turn; Toucan wakes you when a session ends. ' +
+              'Do not sleep or poll'
+            : `spawn deferred by provider pacing (${admission.state}: ${admission.reason}). Weigh \`outlook\`: ` +
+              'if the window will not run out before its reset with one more session working, spawn again with ' +
+              '--force --reason <why>; otherwise end the turn and Toucan wakes you after a fresh recheck. ' +
+              'Do not sleep or poll',
           deferred: true,
           provider: admission.provider,
           state: admission.state,
           reason: admission.reason,
           ...(admission.retryAt !== undefined ? { retryAt: admission.retryAt } : {}),
+          ...(admission.machine ? { machine: admission.machine } : {}),
           outlook: await outlook(grant.provider, options.providerUsage?.peekProvider(grant.provider))
         }
       }
@@ -779,6 +790,11 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
     // `spawn` answers: the session it admitted is not in the live count before then.
     let handedOff = false
     try {
+      // Resumed only once the spawn is admitted: a forced spawn the machine limit refuses must not
+      // have cleared a reactive pause it never started a ticket under.
+      if (forced && current.lifecycle?.status === 'paused') {
+        await options.resumePaused?.(key, grant.nodeId)
+      }
       // `--replace` stops the old attempt before anything of the new one exists. Past admission, so
       // a spawn that is deferred or refused never costs the attempt it was meant to replace.
       if (request.replace) {
@@ -1685,6 +1701,9 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
     },
     pacingActivityChanged(provider) {
       pacingCoordinator?.activityChanged(provider)
+    },
+    machineSessionsChanged() {
+      pacingCoordinator?.machineActivityChanged()
     },
     pacingSessionReady(nodeId) {
       pacingCoordinator?.ready(nodeId)

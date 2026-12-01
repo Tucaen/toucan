@@ -12,6 +12,7 @@ export const ORCHESTRATION_PACING_REASONS = [
   'five_hour_below_drain_threshold',
   'five_hour_drain_active_ticket_work',
   'five_hour_pause_threshold',
+  'machine_session_limit_reached',
   'no_five_hour_window',
   'stale_usage_reserve_available',
   'stale_usage_reserve_exhausted',
@@ -22,7 +23,7 @@ export const ORCHESTRATION_PACING_REASONS = [
 export type OrchestrationPacingReason = (typeof ORCHESTRATION_PACING_REASONS)[number]
 
 /** What constrained the recommendation, rather than a provider-specific token estimate. */
-export type OrchestrationPacingConstrainingWindow = 'five_hour' | 'usage_freshness' | 'none'
+export type OrchestrationPacingConstrainingWindow = 'five_hour' | 'usage_freshness' | 'machine_sessions' | 'none'
 
 /**
  * One provider-neutral answer for an orchestration action. `drain` leaves the remaining window for
@@ -35,6 +36,10 @@ export interface OrchestrationPacingRecommendation {
   reason: OrchestrationPacingReason
   constrainingWindow: OrchestrationPacingConstrainingWindow
   freshness: OrchestrationUsageFreshness
+  /**
+   * Live ticket sessions this decision counted: provider-wide for a usage decision, machine-wide
+   * (every provider and project) for `machine_session_limit_reached`.
+   */
   activeTicketSessions: number
   /** The five-hour reset that releases a pause, when the provider reported one. */
   resetsAt?: number

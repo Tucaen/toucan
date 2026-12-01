@@ -13,6 +13,7 @@ import {
 } from 'electron'
 import { existsSync, mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { join, normalize, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node-pty'
@@ -41,6 +42,7 @@ import { createOrchestrationStore } from './orchestration-store'
 import { createOrchestratorConversations, withOrchestratorRoles } from './orchestrator-conversations'
 import { createOrchestrationConfigStore } from './orchestration-config-store'
 import { loadOrchestrationPacingConfig } from './orchestration-pacing-config'
+import { defaultMaxActiveTicketSessions } from '../shared/orchestration-pacing'
 import { commandGuardFiles } from './command-guard'
 import { createCommandGuardSettingsStore } from './command-guard-settings-store'
 import { registerCommandGuardSettingsIpc } from './command-guard-settings-ipc'
@@ -100,7 +102,11 @@ import { createConversationTitleStore } from './conversation-title-store'
 import { createCodexRateLimitReader } from './codex-rate-limits'
 import { createProviderUsage, type ProviderUsage } from './provider-usage'
 import { collectQuitActivity, createQuitGuard, describeQuitRisk, type QuitActivity } from './quit-guard'
-import { createProviderWideTicketSessionCounter, createWorkingSessionCounter } from './orchestrated-ticket-sessions'
+import {
+  createMachineWideTicketSessionCounter,
+  createProviderWideTicketSessionCounter,
+  createWorkingSessionCounter
+} from './orchestrated-ticket-sessions'
 import { createRemoteAccessStore } from './remote/remote-access-store'
 import { createSafeStorageVault } from './remote/token-vault'
 import { forwardRemoteStateChanges, registerRemoteIpc } from './remote/remote-ipc'
@@ -585,6 +591,11 @@ void app.whenReady().then(async () => {
       if (!window.webContents.isDestroyed()) window.webContents.send(ORCHESTRATION_SETTINGS_CHANNELS.changed)
     }
   })
+  // The machine-wide cap on live ticket sessions is a hardware guard: it applies even when the pacing
+  // file is invalid or disables usage pacing, and falls back to the core count.
+  const maxActiveTicketSessions =
+    pacingConfigLoad.config?.maxActiveTicketSessions ?? defaultMaxActiveTicketSessions(availableParallelism())
+  mainLog('orchestration pacing')(`machine-wide ticket session limit: ${maxActiveTicketSessions}`)
   const jevRouter = createJevRouter({ environment: () => process.env })
   const orchestrationStartNow = createOrchestrationStartNow({
     records: orchestrationRecords,
@@ -607,6 +618,8 @@ void app.whenReady().then(async () => {
     },
     pacing: {
       activeTicketSessions: createProviderWideTicketSessionCounter({ workspace, broker: agentEvents }),
+      activeMachineTicketSessions: createMachineWideTicketSessionCounter({ workspace, broker: agentEvents }),
+      maxActiveTicketSessions,
       workingSessions: createWorkingSessionCounter({ workspace, broker: agentEvents }),
       enforce: pacingConfigLoad.config?.enabled ?? false,
       ...(pacingConfigLoad.config
@@ -789,6 +802,7 @@ void app.whenReady().then(async () => {
     ticketSessions.activity(id)
     if (event.type === 'status' && event.status === 'ready') orchestratorEndpoint.pacingSessionReady(id)
     if (event.type === 'status' && event.status === 'exited') {
+      orchestratorEndpoint.machineSessionsChanged()
       void orchestrationSessionForNode(id)
         .then((session) => {
           if (session?.ticketNodeId) orchestratorEndpoint.pacingActivityChanged(session.provider)
@@ -797,7 +811,11 @@ void app.whenReady().then(async () => {
     }
   })
   // A stopped session publishes nothing on its way out; messaging must still drop its turn state.
-  agentEvents.onClosed((id) => sessionMessenger.sessionClosed(id))
+  agentEvents.onClosed((id) => {
+    sessionMessenger.sessionClosed(id)
+    // A stopped ticket session leaves the machine-wide count without an `exited` event.
+    orchestratorEndpoint.machineSessionsChanged()
+  })
   // The snapshot is the only place a project's `ticketsDirectory` is recorded, so it is read per
   // call rather than cached: a project whose folder setting changed is read from the new folder on
   // the very next listing. Which folder that is, is decided in `ticket-directory.ts`.

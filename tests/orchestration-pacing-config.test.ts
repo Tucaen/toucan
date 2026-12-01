@@ -16,7 +16,35 @@ test('a missing pacing config uses and writes the documented defaults', async ()
   assert.equal(loaded.config?.enabled, true)
   assert.deepEqual(loaded.config, DEFAULT_ORCHESTRATION_PACING_CONFIG)
   assert.equal(loaded.error, undefined)
-  assert.deepEqual(JSON.parse(readFileSync(loaded.path, 'utf8')), DEFAULT_ORCHESTRATION_PACING_CONFIG)
+  // `null` names the machine limit without pinning this machine's core count into the file.
+  assert.deepEqual(JSON.parse(readFileSync(loaded.path, 'utf8')), {
+    ...DEFAULT_ORCHESTRATION_PACING_CONFIG,
+    maxActiveTicketSessions: null
+  })
+  assert.equal(loaded.config?.maxActiveTicketSessions, undefined)
+})
+
+test('the machine-wide session limit is optional, accepts null, and must be a positive integer', async () => {
+  assert.equal(parseOrchestrationPacingConfig({ maxActiveTicketSessions: 5 }).config?.maxActiveTicketSessions, 5)
+  assert.equal(
+    parseOrchestrationPacingConfig({ maxActiveTicketSessions: null }).config?.maxActiveTicketSessions,
+    undefined
+  )
+  assert.equal(parseOrchestrationPacingConfig({}).config?.maxActiveTicketSessions, undefined)
+  // The limit is a hardware guard: it is configurable even where usage pacing is off.
+  assert.deepEqual(parseOrchestrationPacingConfig({ enabled: false, maxActiveTicketSessions: 2 }).config, {
+    ...DEFAULT_ORCHESTRATION_PACING_CONFIG,
+    enabled: false,
+    maxActiveTicketSessions: 2
+  })
+  for (const bad of [0, -1, 1.5, '3', true]) {
+    assert.match(parseOrchestrationPacingConfig({ maxActiveTicketSessions: bad }).error!, /positive integer/)
+  }
+
+  const userDataPath = fresh()
+  const first = await loadOrchestrationPacingConfig({ userDataPath })
+  writeFileSync(first.path, JSON.stringify({ maxActiveTicketSessions: 4 }))
+  assert.equal((await loadOrchestrationPacingConfig({ userDataPath })).config?.maxActiveTicketSessions, 4)
 })
 
 test('pacing can be disabled and each threshold can be adjusted', () => {

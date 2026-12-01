@@ -11,6 +11,12 @@ import { writeNewFileDurably } from './durable-file'
  */
 export interface OrchestrationPacingConfig extends OrchestrationPacingPolicy {
   enabled: boolean
+  /**
+   * The machine-wide cap on live ticket sessions, counted across providers and projects. Absent
+   * means `defaultMaxActiveTicketSessions` for this machine's core count; it is applied whether or
+   * not `enabled`, because it guards the hardware, not the usage window.
+   */
+  maxActiveTicketSessions?: number
 }
 
 /** @internal exported for tests */
@@ -34,12 +40,25 @@ const percentage = (value: unknown, field: string): string | undefined =>
 export function parseOrchestrationPacingConfig(value: unknown): ParseResult {
   if (!isRecord(value)) return { error: 'the orchestration pacing configuration must be a JSON object' }
   for (const field of Object.keys(value)) {
-    if (field !== 'enabled' && field !== 'fiveHour' && field !== 'unavailableUsage') {
+    if (
+      field !== 'enabled' &&
+      field !== 'fiveHour' &&
+      field !== 'unavailableUsage' &&
+      field !== 'maxActiveTicketSessions'
+    ) {
       return { error: `unknown field "${field}" in the orchestration pacing configuration` }
     }
   }
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
     return { error: 'enabled must be a boolean' }
+  }
+
+  // `null` is the written-out spelling of "derive it from the core count".
+  const machineLimit = value.maxActiveTicketSessions
+  if (machineLimit !== undefined && machineLimit !== null) {
+    if (typeof machineLimit !== 'number' || !Number.isInteger(machineLimit) || machineLimit < 1) {
+      return { error: 'maxActiveTicketSessions must be a positive integer, or null for the core-count default' }
+    }
   }
 
   const fiveHour = { ...DEFAULT_ORCHESTRATION_PACING_CONFIG.fiveHour }
@@ -88,7 +107,8 @@ export function parseOrchestrationPacingConfig(value: unknown): ParseResult {
     config: {
       enabled: value.enabled ?? DEFAULT_ORCHESTRATION_PACING_CONFIG.enabled,
       fiveHour,
-      unavailableUsage
+      unavailableUsage,
+      ...(typeof machineLimit === 'number' ? { maxActiveTicketSessions: machineLimit } : {})
     }
   }
 }
@@ -96,6 +116,9 @@ export function parseOrchestrationPacingConfig(value: unknown): ParseResult {
 export type OrchestrationPacingConfigLoad = ParseResult & { path: string }
 
 const FILE = 'orchestration-pacing.json'
+
+/** The file written on first run: `null` names the machine limit without pinning this machine's cores. */
+const DISCOVERABLE_DEFAULTS = { ...DEFAULT_ORCHESTRATION_PACING_CONFIG, maxActiveTicketSessions: null }
 
 /** Reads the process-global pacing policy once at startup; edits apply after Toucan restarts. */
 export async function loadOrchestrationPacingConfig(options: {
@@ -111,7 +134,7 @@ export async function loadOrchestrationPacingConfig(options: {
     }
     try {
       await mkdir(dirname(path), { recursive: true })
-      await writeNewFileDurably(path, `${JSON.stringify(DEFAULT_ORCHESTRATION_PACING_CONFIG, null, 2)}\n`)
+      await writeNewFileDurably(path, `${JSON.stringify(DISCOVERABLE_DEFAULTS, null, 2)}\n`)
     } catch {
       // Defaults remain usable; writing the discoverable copy is a convenience, not admission.
     }

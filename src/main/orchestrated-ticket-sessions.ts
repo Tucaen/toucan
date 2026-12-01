@@ -14,18 +14,20 @@ export interface OrchestratedTicketSessionCandidate {
 }
 
 /** @internal exported for tests
- * Counts live ticket sessions for a provider from all workspace nodes. A ticket is identified by
+ * Counts live ticket sessions from all workspace nodes, of one provider or - without `provider` -
+ * of every provider, which is what the machine-wide session limit counts. A ticket is identified by
  * its persisted orchestration provenance, while the broker remains the owner of whether it is
- * live; a dormant canvas node or an exited session therefore consumes no pacing capacity.
+ * live; a dormant canvas node or an exited session therefore consumes no capacity.
  */
 export function activeOrchestratedTicketSessionCount(
   nodes: Iterable<OrchestratedTicketSessionCandidate>,
-  provider: AgentProvider,
+  provider: AgentProvider | undefined,
   statusFor: (nodeId: string) => AgentChatStatus | undefined
 ): number {
   let count = 0
   for (const node of nodes) {
-    if (node.orchestratedBy === undefined || !isAgentProvider(node.kind) || node.kind !== provider) continue
+    if (node.orchestratedBy === undefined || !isAgentProvider(node.kind)) continue
+    if (provider !== undefined && node.kind !== provider) continue
     const status = statusFor(node.id)
     if (status !== undefined && status !== 'exited') count += 1
   }
@@ -43,6 +45,20 @@ export function createProviderWideTicketSessionCounter(options: {
   return async (provider) => {
     const nodes = (await options.workspace.load()).state?.nodes ?? []
     return activeOrchestratedTicketSessionCount(nodes, provider, (nodeId) => options.broker.snapshot(nodeId)?.status)
+  }
+}
+
+/**
+ * Live ticket sessions on this machine - every provider, every project - for the machine-wide
+ * session limit. Idle sessions count: each holds its CLI process and memory until it exits.
+ */
+export function createMachineWideTicketSessionCounter(options: {
+  workspace: Pick<WorkspaceStore, 'load'>
+  broker: Pick<AgentEventBroker, 'snapshot'>
+}): () => Promise<number> {
+  return async () => {
+    const nodes = (await options.workspace.load()).state?.nodes ?? []
+    return activeOrchestratedTicketSessionCount(nodes, undefined, (nodeId) => options.broker.snapshot(nodeId)?.status)
   }
 }
 

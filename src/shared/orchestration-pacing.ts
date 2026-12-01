@@ -105,6 +105,41 @@ export function decideOrchestrationPacing(
   return recommendation(input, 'unrestricted', 'five_hour_below_drain_threshold', 'five_hour')
 }
 
+/**
+ * The machine-wide cap on live ticket sessions when the configuration names none: one core is left
+ * for Toucan, the orchestrators and the human, and at least two sessions may run so a small box
+ * still works in parallel. A session is a CLI process of about 0.5 GB plus whatever its tools run
+ * (builds, test runs), which is CPU-bound; a 4-core VM that ran 21 sessions was unusable, and gets 3.
+ * Memory is not measured: the core count already bounds it at that per-session cost on typical
+ * machines, and the configuration overrides it where it does not.
+ */
+export function defaultMaxActiveTicketSessions(cpuCount: number): number {
+  const cores = Number.isFinite(cpuCount) ? Math.floor(cpuCount) : 1
+  return Math.max(2, cores - 1)
+}
+
+/**
+ * The hardware guard, independent of any usage reading: once `limit` ticket sessions are live on
+ * this machine - every provider, every project - another spawn drains until one ends. `active`
+ * includes admissions still starting. Undefined means below the limit.
+ */
+export function decideMachineSessionLimit(input: {
+  active: number
+  limit: number
+  freshness: OrchestrationUsageFreshness
+}): OrchestrationPacingRecommendation | undefined {
+  const active = Math.max(0, input.active)
+  if (active < input.limit) return undefined
+  return {
+    action: 'spawn',
+    state: 'drain',
+    reason: 'machine_session_limit_reached',
+    constrainingWindow: 'machine_sessions',
+    freshness: input.freshness,
+    activeTicketSessions: active
+  }
+}
+
 /** One fresh five-hour reading, kept by the usage cache for the burn rate. */
 export interface UsageSample {
   at: number
