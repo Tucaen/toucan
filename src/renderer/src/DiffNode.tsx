@@ -19,6 +19,7 @@ import FindBar, { useMutationContentKey } from './FindBar'
 import NodeBorderResizer from './NodeBorderResizer'
 import NodeFitAction from './NodeFitAction'
 import { useNodeSearchRequest } from './node-search-context'
+import { useAdaptivePoll } from './adaptive-poll'
 
 /** The same tick the worktree node's status badge polls on, so the two never disagree for long. */
 const REFRESH_POLL_MS = 10_000
@@ -37,25 +38,6 @@ function failureText(summary: Extract<GitDiffSummary, { ok: false }>): string {
 }
 
 /**
- * Whether the node is worth a git run right now: the app is visible and the node is somewhere on
- * screen. Nothing is polled for a node scrolled off the canvas or an app in the background; the
- * next visible tick catches up. Where the observer API is missing (jsdom) the node counts as seen.
- */
-function useOnScreen(ref: React.RefObject<HTMLElement | null>): () => boolean {
-  const onScreen = useRef(true)
-  useEffect(() => {
-    const element = ref.current
-    if (!element || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver((entries) => {
-      onScreen.current = entries.some((entry) => entry.isIntersecting)
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [ref])
-  return useCallback(() => onScreen.current && document.visibilityState !== 'hidden', [])
-}
-
-/**
  * One checkout's changes against its base, reviewed without leaving the canvas. The file list is
  * read from git on mount, on the same tick the worktree badge polls, and on Refresh; hunks are
  * read one file at a time, only for the file the reader opens, so a large review never costs a
@@ -67,7 +49,6 @@ export default function DiffNode({ id, data, selected }: NodeProps<DiffCanvasNod
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const articleRef = useRef<HTMLElement>(null)
-  const isVisible = useOnScreen(articleRef)
   const generation = useRef(0)
   const fileGeneration = useRef(0)
   const selectedRef = useRef(selectedPath)
@@ -122,16 +103,14 @@ export default function DiffNode({ id, data, selected }: NodeProps<DiffCanvasNod
   useEffect(() => {
     setSummary(null)
     setFileDiff(null)
-    void refresh()
-    const interval = setInterval(() => {
-      if (isVisible()) void refresh()
-    }, REFRESH_POLL_MS)
     return () => {
-      clearInterval(interval)
       generation.current += 1
       fileGeneration.current += 1
     }
-  }, [isVisible, refresh])
+  }, [refresh])
+  // Off screen or in a hidden window the poll slows down rather than stopping, and catches up the
+  // moment the node can be seen again.
+  useAdaptivePoll(refresh, { baseMs: REFRESH_POLL_MS, target: articleRef })
 
   const select = (file: GitChangedFile): void => {
     if (file.path === selectedPath) return

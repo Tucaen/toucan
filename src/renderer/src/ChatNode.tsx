@@ -1230,8 +1230,9 @@ export default function ChatNode({ id, data, selected, width }: NodeProps<Termin
   const usageReadout = useMemo(() => describeSessionUsage({ usage, rateLimits }), [usage, rateLimits])
   // The branch of the checkout this node actually runs in - the project's, or its worktree's if
   // it has one. Polled here rather than carried on the node's data: it changes from outside
-  // Toucan, and only the node that shows it needs to know.
-  const checkoutBranch = useCheckoutBranch(data.workingDirectory)
+  // Toucan, and only the node that shows it needs to know. Off screen, it is polled less often.
+  const nodeRef = useRef<HTMLElement>(null)
+  const checkoutBranch = useCheckoutBranch(data.workingDirectory, 0, nodeRef)
   // One status row is shared by the usage readout and the branch, so it is reserved only when at
   // least one of them has something to say - an empty row would otherwise steal a grid track.
   const statusBar =
@@ -1334,7 +1335,6 @@ export default function ChatNode({ id, data, selected, width }: NodeProps<Termin
    *   Flow reports from that measurement, so the effect runs again on the render that makes the
    *   node visible.
    */
-  const nodeRef = useRef<HTMLElement>(null)
   const wasDormant = useRef(dormant)
   const composerFocusPending = useRef(selected && !dormant)
   useEffect(() => {

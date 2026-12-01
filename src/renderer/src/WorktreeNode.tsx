@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from 'react'
+import { useCallback, useContext, useRef, useState } from 'react'
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react'
 import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react'
 import type { TerminalKind } from '../../shared/terminal'
@@ -14,6 +14,7 @@ import NodeFitAction from './NodeFitAction'
 import SessionKindIcon from './SessionKindIcon'
 import WorktreeAgentState from './WorktreeAgentState'
 import WorktreeCanvas from './WorktreeCanvas'
+import { useAdaptivePoll } from './adaptive-poll'
 import { WorktreeCanvasContext } from './worktree-canvas-context'
 
 /** Git state moves only when something else on the canvas moves it, so this can be lazy. */
@@ -55,26 +56,21 @@ export default function WorktreeNode({ id, data, selected }: NodeProps<WorktreeC
   const { summaries, onReveal } = useContext(WorktreeCanvasContext)
   const agents = summaries.get(worktreeId)
 
+  const articleRef = useRef<HTMLElement>(null)
+
   const refresh = useCallback(
     async (): Promise<WorktreeStatus | null> => window.worktreeApi.status({ path, branch, baseRef }).catch(() => null),
     [baseRef, branch, path]
   )
-
-  useEffect(() => {
-    let active = true
-    const read = (): void => {
-      void refresh().then((next) => {
-        if (active && next) setStatus(next)
-      })
-    }
-    read()
-    const interval = setInterval(read, STATUS_POLL_MS)
-    return () => {
-      active = false
-      clearInterval(interval)
-    }
+  useAdaptivePoll(refresh, {
+    baseMs: STATUS_POLL_MS,
+    onResult: (next) => {
+      if (next) setStatus(next)
+    },
+    target: articleRef,
     // Attaching or detaching a node is the most likely moment for the tree to have changed.
-  }, [data.attachedNodeCount, refresh])
+    refreshKey: data.attachedNodeCount
+  })
 
   const addChat = useCallback(
     (kind: TerminalKind): void => onCreateNodeInWorktree(worktreeId, kind),
@@ -94,6 +90,7 @@ export default function WorktreeNode({ id, data, selected }: NodeProps<WorktreeC
 
   return (
     <article
+      ref={articleRef}
       className={`worktree-node ${selected ? 'selected' : ''} ${collapsed ? 'collapsed' : ''}`}
       style={
         {
