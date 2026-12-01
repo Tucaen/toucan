@@ -8,6 +8,7 @@ import {
   deferOrchestration,
   FILE_REFERENCE_RULE,
   fileReferenceRule,
+  TOOL_INTERRUPTION_RULE,
   SPAWNS_PER_CHECKPOINT,
   TICKET_CONTRACT_HEADING,
   ticketContract,
@@ -301,6 +302,20 @@ test('orchestrator and ticket sessions are told to link files as absolute file U
   // A screenshot gate asked in a question panel once named a folder and wildcards: nothing to tap.
   assert.match(FILE_REFERENCE_RULE, /question panel/)
   assert.match(FILE_REFERENCE_RULE, /one link per file, never a folder path with wildcard/)
+})
+
+test('orchestrator and ticket sessions are told a cut-off tool call is a tool error unless the human said stop', () => {
+  // An orchestrator asked the human whether to go on "after you stopped me" when a tool call had
+  // only come back with Claude Code's cancel text; the human had done nothing.
+  const instruction = orchestratorInstruction({ cliPath: 'cli.mjs', skillPath: 'SKILL.md' })
+  const contract = ticketContract({ path: 'D:\wt', branch: 'ticket/1' })
+  for (const text of [instruction, contract]) {
+    assert.ok(text.includes(TOOL_INTERRUPTION_RULE))
+  }
+  assert.match(TOOL_INTERRUPTION_RULE, /The user doesn't want to take this action right now/)
+  assert.match(TOOL_INTERRUPTION_RULE, /only when the human said so in a message of their own/)
+  assert.match(TOOL_INTERRUPTION_RULE, /an unclear one included, as a tool or system error/)
+  assert.match(TOOL_INTERRUPTION_RULE, /never tell the human they stopped you/)
 })
 
 test('the example link the rule teaches is one both chat surfaces classify as that file', () => {

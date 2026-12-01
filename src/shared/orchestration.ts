@@ -1639,6 +1639,19 @@ export const FILE_REFERENCE_RULE =
   'Write every file you reference in chat, above all screenshots and other images, as a Markdown link to its absolute path as a file URL, for example [before.png](file:///C:/Users/me/shots/before.png), with spaces written as %20; never as a bare path or a path in backticks. The link must be absolute: the phone companion fetches the file from the desktop by that path and cannot resolve a relative one. That includes a question you ask the human in a question panel (AskUserQuestion), above all a screenshot gate: link every shot there on its own, one link per file, never a folder path with wildcard or abbreviated names - the panel opens only what is linked.'
 
 /**
+ * How a session reads a tool call that came back cancelled. Claude Code reports a call cut off by
+ * an aborted cycle as "The user doesn't want to take this action right now. STOP ..." whatever
+ * aborted it - a hook, a timeout, the harness, or (until Toucan stopped steering its own messages
+ * into a working turn) a Toucan wake - and an orchestrator duly asked the human whether to go on
+ * "after you stopped me" when the human had done nothing. Toucan no longer produces that abort, but
+ * the text cannot be changed at its source, so the rule settles who is believed: the human's own
+ * words, never a tool result.
+ * @internal exported for tests
+ */
+export const TOOL_INTERRUPTION_RULE =
+  'A tool call that comes back cancelled, interrupted or refused - "The user doesn\'t want to take this action right now", "Request interrupted by user" and the like - does not by itself mean the human stopped you: a hook, a timeout, the harness or a message from Toucan can end a call with the same words. Treat it as the human\'s stop only when the human said so in a message of their own; treat every other case, an unclear one included, as a tool or system error - retry once if the call is safe to repeat, otherwise report it as an error - and never tell the human they stopped you, or ask whether to go on after their stop, without that evidence.'
+
+/**
  * `FILE_REFERENCE_RULE` plus, when the project has one, where those files go: the scratch folder in
  * the main checkout (`shared/scratch-directory.ts`). Toucan opens only files inside a project or
  * worktree, a file in the system temp folder is refused, and a ticket worktree is deleted after
@@ -1718,6 +1731,7 @@ export function ticketContract(worktree: { path: string; branch: string }, scrat
     '- Start a dev server only when a screenshot or manual check needs one; otherwise build or test without it.',
     '- Before your final report, stop every dev server or watcher you started, and confirm none is still running.',
     '- End with a final report: commit, verification commands and results, unresolved blocking review findings, skipped or deleted tests with reasons, and open questions.',
+    `- ${TOOL_INTERRUPTION_RULE}`,
     `- ${fileReferenceRule(scratchPath, ticketFolderName(worktree.branch))}`,
     `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`
   ].join('\n')
@@ -1783,6 +1797,7 @@ export function orchestratorInstruction(paths: {
     'Those prompts wait for the human and belong on the review list.',
     `Merge a tested ticket with \`${cli} merge --ticket <id> --tested <commit>\`, which fast-forwards, pushes, records and cleans up;`,
     'never merge into or push the target with your own Git.',
+    TOOL_INTERRUPTION_RULE,
     fileReferenceRule(paths.scratchPath, folderName),
     ...(folderName
       ? [ownFilesRule(folderName, paths.scratchPath), 'Prefer `--json` over `--file` wherever the payload fits inline.']
