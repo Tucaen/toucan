@@ -85,6 +85,18 @@ export function startAdaptivePoll<T>(options: AdaptivePollOptions<T>): AdaptiveP
 }
 
 /**
+ * Wakes `poll` whenever the window is shown again, so what slowed down while it was hidden is
+ * current as soon as it can be seen. Returns the function that stops listening.
+ */
+export function wakeWhenWindowShown(poll: AdaptivePoll): () => void {
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'visible') poll.wake()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  return () => document.removeEventListener('visibilitychange', onVisibility)
+}
+
+/**
  * `startAdaptivePoll` for a component: restarts whenever `read` changes (memoize it on what it
  * reads), hands each result to the latest `onResult`, and counts as background while the window is
  * hidden or - given a `target` - while that element is off screen. Coming back into view wakes the
@@ -114,10 +126,7 @@ export function useAdaptivePoll<T>(
       baseMs,
       isBackground: () => !onScreen || document.visibilityState === 'hidden'
     })
-    const onVisibility = (): void => {
-      if (document.visibilityState === 'visible') poll.wake()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
+    const stopWaking = wakeWhenWindowShown(poll)
     const element = target?.current
     const observer =
       element && typeof IntersectionObserver !== 'undefined'
@@ -130,7 +139,7 @@ export function useAdaptivePoll<T>(
     if (element) observer?.observe(element)
     return () => {
       poll.stop()
-      document.removeEventListener('visibilitychange', onVisibility)
+      stopWaking()
       observer?.disconnect()
     }
   }, [baseMs, read, target, refreshKey])

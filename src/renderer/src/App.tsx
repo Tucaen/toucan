@@ -202,7 +202,7 @@ import { NodeSearchContext, NO_NODE_SEARCH_REQUEST, type NodeSearchRequest } fro
 import { useNodeSnap, type NodeSnapCanvases } from './use-node-snap'
 import { useProjectAvatars } from './use-project-avatars'
 import { createWorktreeCreator } from './worktree-creation'
-import { startAdaptivePoll } from './adaptive-poll'
+import { startAdaptivePoll, wakeWhenWindowShown } from './adaptive-poll'
 import type { AgentProvider } from '../../shared/agent-provider'
 
 type Project = WorkspaceProject
@@ -2021,9 +2021,11 @@ function Canvas(): JSX.Element {
       baseMs: WORKTREE_SWEEP_INTERVAL_MS,
       isBackground: () => document.visibilityState === 'hidden'
     })
+    const stopWaking = wakeWhenWindowShown(poll)
     return () => {
       cancelled = true
       poll.stop()
+      stopWaking()
     }
   }, [setNodes, workspaceReady, worktreeCallbacks])
 

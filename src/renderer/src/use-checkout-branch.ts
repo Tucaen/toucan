@@ -39,19 +39,9 @@ export function useCheckoutBranch(
     onResult: (next) => {
       if (next) setState(next)
     },
-    target
+    target,
+    refreshKey: revision
   })
-
-  useEffect(() => {
-    if (revision === 0) return
-    let active = true
-    void read().then((next) => {
-      if (active && next) setState(next)
-    })
-    return () => {
-      active = false
-    }
-  }, [read, revision])
 
   return state
 }

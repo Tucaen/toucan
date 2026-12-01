@@ -39,6 +39,7 @@ import { describeRemovalFailure, detachLinks, removeTree } from './worktree-left
 import type { FolderRelease } from './process-tree'
 import { createCoalescedRuns } from './coalesced-runs'
 import { createConcurrencyLimit } from './concurrency-limit'
+import { createKeyedSerialQueue } from './serial-queue'
 
 export interface GitResult {
   /** A git exit status, or `GIT_LAUNCH_FAILED` when git never ran at all. */
@@ -63,11 +64,14 @@ export const GIT_LAUNCH_FAILED = -1
  * @internal exported for tests
  */
 export function gitResultFromExecFile(
-  error: { code?: unknown; message?: string } | null,
+  error: { code?: unknown; message?: string; killed?: boolean } | null,
   stdout: string,
   stderr: string
 ): GitResult {
   if (!error) return { code: 0, stdout: stdout ?? '', stderr: stderr ?? '' }
+  // Only a run given a `timeoutMs` is ever killed by `execFile`; its own message would read as a crash.
+  if (error.killed)
+    return { code: GIT_LAUNCH_FAILED, stdout: stdout ?? '', stderr: 'git did not answer in time and was stopped' }
   if (typeof error.code === 'number') return { code: error.code, stdout: stdout ?? '', stderr: stderr ?? '' }
   return { code: GIT_LAUNCH_FAILED, stdout: stdout ?? '', stderr: (stderr ?? '').trim() || (error.message ?? '') }
 }
@@ -91,7 +95,8 @@ function gitFailureMessage(result: GitResult, fallback: string): string {
   return gitUnavailable(result) || result.stderr.trim() || result.stdout.trim() || fallback
 }
 
-export type GitRunner = (args: string[], cwd: string) => Promise<GitResult>
+/** `timeoutMs` stops a run that has not finished by then; absent, a run may take as long as it takes. */
+export type GitRunner = (args: string[], cwd: string, options?: { timeoutMs?: number }) => Promise<GitResult>
 
 export interface WorktreeManagerOptions {
   runGit?: GitRunner
@@ -170,6 +175,13 @@ export interface WorktreeManager {
 const GIT_MAX_BUFFER = 8 * 1024 * 1024
 
 /**
+ * How long a polled git may run. Far beyond the 7-8 s a large `status` took on a loaded machine, so
+ * only a git that hangs - on a lock, a network drive, a credential prompt - is ever stopped; the next
+ * poll simply asks again.
+ */
+const POLL_TIMEOUT_MS = 60_000
+
+/**
  * Git for Windows refuses paths beyond `MAX_PATH` unless `core.longpaths` is on, and a worktree
  * holding deep ignored build output then fails `worktree remove` half-way. Toucan's own git runs
  * always lift the limit; the setting is a no-op elsewhere, so it is applied on Windows only.
@@ -177,12 +189,12 @@ const GIT_MAX_BUFFER = 8 * 1024 * 1024
 const LONG_PATHS = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
 
 /** Runs git hidden, never rejecting: a git that will not start is `GIT_LAUNCH_FAILED`. */
-export const runGitWithExecFile: GitRunner = (args, cwd) =>
+export const runGitWithExecFile: GitRunner = (args, cwd, options) =>
   new Promise<GitResult>((resolve) => {
     execFile(
       'git',
       [...LONG_PATHS, ...args],
-      hiddenProcessOptions({ cwd, maxBuffer: GIT_MAX_BUFFER }),
+      hiddenProcessOptions({ cwd, maxBuffer: GIT_MAX_BUFFER, timeout: options?.timeoutMs ?? 0 }),
       (error, stdout, stderr) => {
         resolve(gitResultFromExecFile(error, stdout, stderr))
       }
@@ -257,20 +269,26 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
   const pathExists = options.pathExists ?? existsSync
 
   /*
-   * The reads the renderer polls - `status`, `currentBranch`, `headState`, `diff` and `discover` -
-   * run their git through `pollGit`, which shares one concurrency cap across every checkout; the app
-   * creates exactly one manager, so this is the app-wide cap. What a person or the orchestrator asked
-   * for - create, remove, switch, a single file's hunks - keeps `runGit` and never queues behind a poll.
+   * The reads the renderer polls - `status`, `currentBranch`, `headState`, `diff`, `diffFile` and
+   * `discover` - run their git through `pollGit`, which shares one concurrency cap across every
+   * checkout; the app creates exactly one manager, so this is the app-wide cap. A polled git that
+   * hangs is stopped after `POLL_TIMEOUT_MS` so it cannot hold a slot of the cap for good. What a
+   * person or the orchestrator asked for - create, remove, switch - keeps `runGit` and never queues
+   * behind a poll.
    *
-   * On top of the cap, each read is coalesced per checkout and request: a read asked for while the
-   * same one is running waits for it and then runs once more for everyone who asked meanwhile, so one
-   * checkout never has two of the same refresh going (see `createCoalescedRuns`).
+   * On top of the cap, `pollRead` coalesces each read per checkout and request - a read asked for
+   * while the same one is running waits for it and then runs once more for everyone who asked
+   * meanwhile (see `createCoalescedRuns`) - and runs the reads of one checkout one after another,
+   * so a checkout never has two refreshes of any kind going at once.
    */
   const pollingLimit = createConcurrencyLimit(options.pollingConcurrency ?? pollingGitConcurrency())
-  const pollGit: GitRunner = (args, cwd) => pollingLimit(() => runGit(args, cwd))
+  const pollGit: GitRunner = (args, cwd) => pollingLimit(() => runGit(args, cwd, { timeoutMs: POLL_TIMEOUT_MS }))
   const coalesce = createCoalescedRuns()
-  const readKey = (read: string, path: string, ...detail: string[]): string =>
-    [read, worktreePathKey(path), ...detail].join('\0')
+  const checkoutLane = createKeyedSerialQueue()
+  const inCheckoutLane = <T>(path: string, task: () => Promise<T>): Promise<T> =>
+    checkoutLane(worktreePathKey(path), task)
+  const pollRead = <T>(read: string, path: string, detail: string[], task: () => Promise<T>): Promise<T> =>
+    coalesce([read, worktreePathKey(path), ...detail].join('\0'), () => inCheckoutLane(path, task))
 
   /**
    * `path` is null both for a directory that is no checkout and for a git that would not start;
@@ -347,7 +365,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
   }
 
   /** `discover` without its coalescing and its catch. */
-  const discoverWorktreesOf = async (request: WorktreeDiscoverRequest): Promise<WorktreeDiscoverResult> => {
+  const readDiscovery = async (request: WorktreeDiscoverRequest): Promise<WorktreeDiscoverResult> => {
     const listed = await pollGit(['worktree', 'list', '--porcelain'], request.projectPath)
     if (listed.code !== 0) {
       return { worktrees: [], message: gitFailureMessage(listed, 'git worktree list failed') }
@@ -415,6 +433,23 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
     }
   }
 
+  /** `diffFile` without its coalescing and its catch. */
+  const readFileDiff = async (request: GitFileDiffRequest): Promise<GitFileDiff> => {
+    const { file } = request
+    // An untracked file has nothing in the base to compare with, so it is shown whole against
+    // nothing; `--no-index` exits 1 whenever the two sides differ, which here is always.
+    const result =
+      file.status === 'untracked'
+        ? await pollGit(['diff', '--no-index', '--', '/dev/null', file.path], request.path)
+        : await pollGit(
+            ['diff', '-M', request.baseRef, '--', ...(file.oldPath ? [file.oldPath] : []), file.path],
+            request.path
+          )
+    const accepted = result.code === 0 || (file.status === 'untracked' && result.code === 1)
+    if (!accepted) return { ok: false, message: gitFailureMessage(result, 'git diff failed') }
+    return { ok: true, ...parseUnifiedDiff(result.stdout) }
+  }
+
   return {
     async create(request): Promise<WorktreeCreateResult> {
       const problem = branchNameProblem(request.branch)
@@ -457,7 +492,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async status(request): Promise<WorktreeStatus> {
       try {
-        return await coalesce(readKey('status', request.path, request.branch, request.baseRef), () =>
+        return await pollRead('status', request.path, [request.branch, request.baseRef], () =>
           readStatus(request, pollGit)
         )
       } catch (error) {
@@ -505,7 +540,8 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
           return { ok: false, blockers: [{ kind: 'primary-worktree' }] }
         }
 
-        const status = await readStatus(request, runGit)
+        // In the checkout's lane, so the blocker check never races a poll of the same checkout.
+        const status = await inCheckoutLane(request.path, () => readStatus(request, runGit))
         if (status.message) {
           return { ok: false, blockers: [{ kind: 'inspection-failed', detail: status.message }] }
         }
@@ -544,9 +580,8 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async discover(request): Promise<WorktreeDiscoverResult> {
       try {
-        return await coalesce(
-          readKey('discover', request.projectPath, ...request.known.map((path) => worktreePathKey(path)).sort()),
-          () => discoverWorktreesOf(request)
+        return await pollRead('discover', request.projectPath, request.known.map(worktreePathKey), () =>
+          readDiscovery(request)
         )
       } catch (error) {
         return { worktrees: [], message: errorMessage(error) }
@@ -555,26 +590,22 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
 
     async diff(request): Promise<GitDiffSummary> {
       try {
-        return await coalesce(readKey('diff', request.path, request.baseRef), () => readDiff(request))
+        return await pollRead('diff', request.path, [request.baseRef], () => readDiff(request))
       } catch (error) {
         return { ok: false, reason: 'failed', message: errorMessage(error) }
       }
     },
+
     async diffFile(request): Promise<GitFileDiff> {
       const { file } = request
       try {
-        // An untracked file has nothing in the base to compare with, so it is shown whole against
-        // nothing; `--no-index` exits 1 whenever the two sides differ, which here is always.
-        const result =
-          file.status === 'untracked'
-            ? await runGit(['diff', '--no-index', '--', '/dev/null', file.path], request.path)
-            : await runGit(
-                ['diff', '-M', request.baseRef, '--', ...(file.oldPath ? [file.oldPath] : []), file.path],
-                request.path
-              )
-        const accepted = result.code === 0 || (file.status === 'untracked' && result.code === 1)
-        if (!accepted) return { ok: false, message: gitFailureMessage(result, 'git diff failed') }
-        return { ok: true, ...parseUnifiedDiff(result.stdout) }
+        // The open diff panel re-reads its file on every refresh, so this is a polled read too.
+        return await pollRead(
+          'diff-file',
+          request.path,
+          [request.baseRef, file.status, file.oldPath ?? '', file.path],
+          () => readFileDiff(request)
+        )
       } catch (error) {
         return { ok: false, message: errorMessage(error) }
       }
@@ -587,7 +618,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
       // `create`, `status`, `listBranches`, `diff`, `remove` - all carry the message instead.
       try {
         if (!pathExists(path)) return { isRepository: false }
-        return await coalesce(readKey('branch', path), async (): Promise<GitBranchState> => {
+        return await pollRead('branch', path, [], async (): Promise<GitBranchState> => {
           // Every chat node polls this, so it is one git run in the common case: `symbolic-ref
           // --quiet` exits 0 on a branch (an unborn one included), 1 on a detached HEAD, and 128
           // outside a repository - the answer a separate `rev-parse --git-common-dir` used to give.
@@ -608,7 +639,7 @@ export function createWorktreeManager(options: WorktreeManagerOptions = {}): Wor
     async headState(path): Promise<GitHeadState | null> {
       try {
         if (!pathExists(path)) return null
-        return await coalesce(readKey('head', path), async (): Promise<GitHeadState | null> => {
+        return await pollRead('head', path, [], async (): Promise<GitHeadState | null> => {
           const head = await pollGit(['rev-parse', '--verify', '--quiet', 'HEAD'], path)
           const commit = head.code === 0 ? head.stdout.trim() : ''
           if (!commit) return null

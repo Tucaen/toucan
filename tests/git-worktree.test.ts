@@ -655,7 +655,7 @@ test('the code state names the full HEAD commit and its branch, and nothing outs
  */
 function heldGit(answer: (args: string[], cwd: string) => GitResult = healthyGit) {
   const calls: string[][] = []
-  const pending: { args: string[]; release(): void }[] = []
+  const pending: { args: string[]; cwd: string; release(): void }[] = []
   const active = new Map<string, number>()
   const peaks = new Map<string, number>()
   const enter = (key: string, step: number): void => {
@@ -670,6 +670,7 @@ function heldGit(answer: (args: string[], cwd: string) => GitResult = healthyGit
       enter(args[0], 1)
       pending.push({
         args,
+        cwd,
         release: () => {
           enter('*', -1)
           enter(args[0], -1)
@@ -677,12 +678,19 @@ function heldGit(answer: (args: string[], cwd: string) => GitResult = healthyGit
         }
       })
     })
-  /** Lets every git run started so far finish, round after round, until nothing new starts. */
-  const drain = async (): Promise<void> => {
+  /**
+   * Lets every git run started so far finish, round after round, until nothing new starts -
+   * except the runs `held` picks, which stay pending.
+   */
+  const drain = async (held: (args: string[]) => boolean = () => false): Promise<void> => {
     for (let round = 0; round < 100; round += 1) {
       await settle()
-      if (pending.length === 0) return
-      pending.splice(0).forEach((run) => run.release())
+      const ready = pending.filter((run) => !held(run.args))
+      if (ready.length === 0) return
+      ready.forEach((run) => {
+        pending.splice(pending.indexOf(run), 1)
+        run.release()
+      })
     }
     throw new Error('git kept being asked for more')
   }
@@ -737,6 +745,92 @@ test('creating a worktree does not wait behind the polling cap', async () => {
   )
   await git.drain()
   await Promise.all([poll, create])
+})
+
+test('different reads of one worktree take turns, while another checkout goes ahead', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true, pollingConcurrency: 8 })
+
+  const reads = [
+    manager.status({ path: WORKTREE, branch: 'feature/login', baseRef: 'main' }),
+    manager.diff({ path: WORKTREE, baseRef: 'main' }),
+    manager.currentBranch(PROJECT)
+  ]
+  await settle()
+  const startedIn = (cwd: string): string[] => git.pending.filter((run) => run.cwd === cwd).map((run) => run.args[0])
+  assert.deepEqual(startedIn(WORKTREE).sort(), ['stash', 'status'], 'the diff waits until the status read is through')
+  assert.deepEqual(startedIn(PROJECT), ['symbolic-ref'], 'another checkout does not wait for this one')
+
+  await git.drain()
+  await Promise.all(reads)
+  assert.ok(
+    git.calls.some((args) => args[0] === 'diff'),
+    'the diff still runs once its turn comes'
+  )
+})
+
+test('removing a worktree checks it for unique work only once a running poll of it is through', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true, pollingConcurrency: 8 })
+  const isWorkCheck = (args: string[]): boolean => args[0] === 'status' && args[1] === '--porcelain=v2'
+
+  const poll = manager.diff({ path: WORKTREE, baseRef: 'main' })
+  const removal = manager.remove({ projectPath: PROJECT, path: WORKTREE, branch: 'feature/login', baseRef: 'main' })
+  // The poll's two `git diff` runs stay pending, so the poll stays in progress.
+  await git.drain((args) => args[0] === 'diff')
+  assert.ok(!git.calls.some(isWorkCheck), 'the removal waits for the poll before reading the checkout')
+
+  await git.drain()
+  await Promise.all([poll, removal])
+  assert.ok(git.calls.some(isWorkCheck), 'the removal reads the checkout once the poll is through')
+})
+
+test('re-reading an open file diff goes through the polling cap and is shared', async () => {
+  const git = heldGit()
+  const manager = createWorktreeManager({ runGit: git.runGit, pathExists: () => true, pollingConcurrency: 1 })
+  const request = { path: WORKTREE, baseRef: 'main', file: { path: 'src/app.ts', status: 'modified' as const } }
+
+  const branch = manager.currentBranch(PROJECT)
+  const reads = Array.from({ length: 3 }, () => manager.diffFile(request))
+  await settle()
+  assert.deepEqual(
+    git.pending.map((run) => run.args[0]),
+    ['symbolic-ref'],
+    'the file diff waits for the polling slot'
+  )
+
+  await git.drain()
+  await branch
+  assert.deepEqual(
+    (await Promise.all(reads)).map((result) => result.ok),
+    [true, true, true]
+  )
+  assert.equal(git.calls.filter((args) => args[0] === 'diff').length, 2, 'one read and one shared follow-up')
+})
+
+test('a polled git that never answers is stopped, so it cannot hold a slot of the cap for good', async () => {
+  let timeouts: (number | undefined)[] = []
+  const manager = createWorktreeManager({
+    runGit: async (args, cwd, options) => {
+      timeouts.push(options?.timeoutMs)
+      return healthyGit(args, cwd)
+    },
+    pathExists: (path) => path === PROJECT
+  })
+  await manager.currentBranch(PROJECT)
+  assert.ok(timeouts.length > 0 && timeouts.every((ms) => (ms ?? 0) > 0), 'every polled git has a time limit')
+  timeouts = []
+  await manager.create({ projectPath: PROJECT, branch: 'feature/other' })
+  assert.ok(
+    timeouts.length > 0 && timeouts.every((ms) => ms === undefined),
+    'creating a worktree may take as long as it takes'
+  )
+
+  assert.deepEqual(gitResultFromExecFile({ code: null, killed: true, message: 'Command failed: git status' }, '', ''), {
+    code: GIT_LAUNCH_FAILED,
+    stdout: '',
+    stderr: 'git did not answer in time and was stopped'
+  })
 })
 
 test('every chat in one checkout shares the branch read instead of each starting its own', async () => {
