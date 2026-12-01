@@ -115,7 +115,7 @@ lines.on('line', (line) => {
   } else if (request.method === undefined && request.id === 901) {
     send({ jsonrpc: '2.0', method: 'session/update', params: {
       sessionId: 'live-session',
-      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(request.result) } }
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(request.error ?? request.result) } }
     } })
     send({ jsonrpc: '2.0', id: pendingPrompt, result: { stopReason: 'end_turn' } })
   }
@@ -134,7 +134,7 @@ async function until<T>(get: () => T | undefined): Promise<T> {
   throw new Error('condition not reached')
 }
 
-test('a non-web URL elicitation is declined without opening an auth link', async () => {
+test('a non-web URL elicitation is answered as not shown, never as the user declining it', async () => {
   const appPath = mkdtempSync(join(tmpdir(), 'toucan-unsafe-url-'))
   elicitingAdapter(appPath, 'file:///C:/outside.txt')
   const events: AgentEvent[] = []
@@ -150,7 +150,11 @@ test('a non-web URL elicitation is declined without opening an auth link', async
       events.some((event) => event.type === 'auth_link'),
       false
     )
-    assert.ok(events.some((event) => event.type === 'message' && event.text.includes('decline')))
+    // `decline` is the user's own refusal to the adapter; an error is a request they never saw.
+    const answer = events.find((event) => event.type === 'message' && event.text.startsWith('{'))
+    assert.ok(answer && answer.type === 'message')
+    assert.ok(!answer.text.includes('decline'))
+    assert.match(answer.text, /could not show this request to the user/i)
     await manager.openAuthLink('custom-app:launch')
   } finally {
     manager.killAll()

@@ -919,6 +919,16 @@ export function promptGuard(running: { authRequired: boolean }): AgentPromptResu
   return { ok: false, message: 'Sign in to Claude to continue this conversation.' }
 }
 
+/**
+ * Answers an elicitation Toucan could not put in front of the human. An error, never `decline`:
+ * claude-agent-acp reads `decline` as the human's own refusal - the model is told the user skipped
+ * the question - while an error reaches the model as a request the user never saw ("Could not
+ * present the question to the user") and an MCP server as `cancel`.
+ */
+function elicitationNotShown(reason: string): never {
+  throw new Error(`Toucan could not show this request to the user: ${reason}.`)
+}
+
 type SteeringResponse = { outcome?: 'injected' | 'startedNewTurn' | 'promptRequired' | 'failed' }
 
 /**
@@ -2548,14 +2558,14 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
             const authentication = running.authentication?.elicit(elicitation.url, elicitation.message)
             if (authentication) return authentication
             if (!(await openWebUrl(elicitation.url, (url) => shell.openExternal(url))))
-              return { action: 'decline' as const }
+              return elicitationNotShown('its link could not be opened in a browser')
             send(running, { type: 'status', status: 'starting', message: elicitation.message })
             send(running, { type: 'auth_link', url: elicitation.url })
             return { action: 'accept' as const }
           }
           if (elicitation.mode === 'form' && 'requestedSchema' in elicitation) {
             const questions = decisionQuestions(elicitation)
-            if (questions.length === 0) return { action: 'decline' as const }
+            if (questions.length === 0) return elicitationNotShown('it has no question that can be rendered')
             const requestId = crypto.randomUUID()
             send(running, {
               type: 'decision_request',
@@ -2563,7 +2573,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
             })
             return new Promise((resolve) => pendingElicitations.set(requestId, { resolve }))
           }
-          return { action: 'decline' as const }
+          return elicitationNotShown('its elicitation mode is not supported')
         })
 
       const stream = ndJsonStream(
