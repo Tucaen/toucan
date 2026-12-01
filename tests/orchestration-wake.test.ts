@@ -163,6 +163,16 @@ test('a paused or stopped orchestration receives no ticket wakes, including the 
   assert.deepEqual(delivered, [])
 })
 
+test('a stopped ticket turn wakes its orchestrator naming the human, not "you"', async () => {
+  const { waker, delivered, fold } = harness()
+  // The event's message is the canvas's wording, addressed to the human who pressed Stop.
+  waker.observe('ticket-b', { type: 'turn_cancelled', turnId: 't', message: 'Stopped by you.' })
+  await fold()
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0].text, /#13 cancelled: stopped by the human/)
+  assert.doesNotMatch(delivered[0].text, /by you/i)
+})
+
 test('a wake the orchestrator could not take yet is kept and delivered at its next ready boundary', async () => {
   const { waker, delivered, fold } = harness({
     answers: [{ ok: false, message: 'The agent session is not ready.', undelivered: true }]

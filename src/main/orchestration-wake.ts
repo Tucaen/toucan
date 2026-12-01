@@ -208,12 +208,16 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
       }
       const kind = ticketWakeKind(event)
       if (!kind) return
+      // A cancelled turn's message is the canvas's "Stopped by you.", addressed to the human who
+      // pressed Stop; forwarded as is, it tells the orchestrator that it stopped the ticket.
       const item: Omit<WakeItem, 'ticketId' | 'sequence'> =
-        event.type === 'turn_failed' || event.type === 'turn_cancelled'
-          ? { kind, reason: event.message }
-          : event.type === 'turn_complete' && event.backgroundTasks
-            ? { kind, backgroundTasks: event.backgroundTasks }
-            : { kind }
+        event.type === 'turn_cancelled'
+          ? { kind, reason: 'stopped by the human' }
+          : event.type === 'turn_failed'
+            ? { kind, reason: event.message }
+            : event.type === 'turn_complete' && event.backgroundTasks
+              ? { kind, backgroundTasks: event.backgroundTasks }
+              : { kind }
       const next = (chains.get(nodeId) ?? Promise.resolve()).then(() => route(nodeId, item))
       chains.set(nodeId, next)
       void track(next).finally(() => {
