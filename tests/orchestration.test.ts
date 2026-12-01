@@ -386,6 +386,15 @@ test('without a scratch folder the prompts carry only the base link rule, and no
   assert.equal(fileReferenceRule(), FILE_REFERENCE_RULE)
 })
 
+test('the ticket contract keeps a session light: stop what it starts, single-run tests, changed-file lint, dev servers only when needed (#4)', () => {
+  const contract = ticketContract({ path: 'D:\\wt', branch: 'ticket/1' })
+  assert.match(contract, /Before your final report, stop every dev server or watcher you started/)
+  assert.match(contract, /single-run mode \(for example `vitest run`\)/)
+  assert.match(contract, /Lint only the files you changed/)
+  assert.match(contract, /pre-merge quick check is the one full-project lint/)
+  assert.match(contract, /Start a dev server only when a screenshot or manual check needs one/)
+})
+
 // Spawning a ticket session (#34): what `spawn` may ask for, the per-orchestration cap, and the
 // prompt and title a ticket session is started with.
 

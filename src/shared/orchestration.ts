@@ -1713,6 +1713,10 @@ export function ticketContract(worktree: { path: string; branch: string }, scrat
     '- Never push, never merge, and never open a pull request: the orchestrator merges this branch. Pushing is refused by a hook anyway.',
     "- Do not run the project's full test suite before your final report; run the tests that cover your change. When the project's agent instructions (AGENTS.md or CLAUDE.md) name a pre-merge quick check, run it too before you report done, fix what it reports, and report its result with the commit it passed on; that quick check is not the full suite. The orchestrator rebases this branch onto the target right before the merge and decides from the risk of the change whether to ask you for the full suite, an affected subset, or nothing more (CI runs the full suite anyway), so a full run happens at most once, on what is merged.",
     '- When the orchestrator asks, run the full test suite or the tests it names here and report the commit you tested with its result. When it hands you a rebase conflict, rebase this branch onto the target, resolve it, then run what it asks for (the full suite unless it names less) and report the same way. The orchestrator only fast-forwards what it verified.',
+    '- Run tests in single-run mode (for example `vitest run`), so the process exits when the tests finish.',
+    '- Lint only the files you changed, where the linter takes file arguments; the pre-merge quick check is the one full-project lint.',
+    '- Start a dev server only when a screenshot or manual check needs one; otherwise build or test without it.',
+    '- Before your final report, stop every dev server or watcher you started, and confirm none is still running.',
     '- End with a final report: commit, verification commands and results, unresolved blocking review findings, skipped or deleted tests with reasons, and open questions.',
     `- ${fileReferenceRule(scratchPath, ticketFolderName(worktree.branch))}`,
     `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`
