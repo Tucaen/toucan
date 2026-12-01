@@ -169,7 +169,7 @@ describe('a new worktree with its first chat', () => {
       expect(agent.api.create).toHaveBeenCalledWith(expect.objectContaining({ provider, cwd: WORKTREE_PATH }))
       // An ordinary chat: nothing is sent on the user's behalf, and the composer is theirs.
       expect(agent.api.prompt).not.toHaveBeenCalled()
-      expect(agent.api.promptWhenIdle).not.toHaveBeenCalled()
+      expect(agent.api.steerWhenBusy).not.toHaveBeenCalled()
       expect(screen.getByPlaceholderText('Message the agent...')).toHaveFocus()
     })
   }

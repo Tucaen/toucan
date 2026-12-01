@@ -67,7 +67,7 @@ test('agent IPC refuses malformed launches, outside grants, and malformed comman
     assert.equal(((await call(AGENT_CHANNELS.create, request)) as { ok: boolean }).ok, false)
   for (const channel of [
     'prompt',
-    'promptWhenIdle',
+    'steerWhenBusy',
     'setMode',
     'setModel',
     'setEffort',
@@ -85,8 +85,7 @@ test('agent IPC refuses malformed launches, outside grants, and malformed comman
   assert.deepEqual(calls, [])
   await call(AGENT_CHANNELS.create, { ...valid, additionalDirectories: [join(root, 'src')] })
   await call(AGENT_CHANNELS.prompt, 'node', [{ type: 'text', text: 'hello' }])
-  // The composer's send-while-working is the human's own follow-up: the one caller that may steer.
-  await call(AGENT_CHANNELS.promptWhenIdle, 'node', [{ type: 'text', text: 'and also this' }])
+  await call(AGENT_CHANNELS.steerWhenBusy, 'node', [{ type: 'text', text: 'and also this' }])
   assert.deepEqual(calls, ['create', 'prompt', 'steerWhenBusy'])
 })
 

@@ -525,7 +525,7 @@ export interface AgentEventEnvelope {
 export interface AgentApi {
   create(request: AgentCreateRequest): Promise<AgentCreateResult>
   prompt(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
-  promptWhenIdle(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
+  steerWhenBusy(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
   setMode(id: string, modeId: string): Promise<AgentPromptResult>
   setModel(id: string, modelId: string): Promise<AgentPromptResult>
   setEffort(id: string, effortId: string): Promise<AgentPromptResult>

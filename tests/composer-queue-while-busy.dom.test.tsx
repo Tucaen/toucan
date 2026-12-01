@@ -150,7 +150,7 @@ test('submit() delivers directly while ready, and holds the next one locally onc
   })
 
   expect(result.current.queued.map((entry) => entry.text)).toEqual(['second message'])
-  expect(api.promptWhenIdle).not.toHaveBeenCalled()
+  expect(api.steerWhenBusy).not.toHaveBeenCalled()
   expect(result.current.status).toBe('working')
   expect(result.current.messages).toHaveLength(1)
 
@@ -199,7 +199,7 @@ test('a queued follow-up can be withdrawn, and the agent never sees it', async (
   emit('session-withdraw', { type: 'status', status: 'ready' })
   await waitFor(() => expect(result.current.status).toBe('ready'))
   expect(api.prompt).not.toHaveBeenCalledWith('session-withdraw', 'please also refactor everything')
-  expect(api.promptWhenIdle).not.toHaveBeenCalled()
+  expect(api.steerWhenBusy).not.toHaveBeenCalled()
 })
 
 test('a queued follow-up can be rewritten before it is sent, and only the rewrite is delivered', async () => {
@@ -233,7 +233,7 @@ test('a queued follow-up can be rewritten before it is sent, and only the rewrit
   expect(api.prompt).not.toHaveBeenCalledWith('session-edit', 'first draft of the follow-up')
 })
 
-test('sendQueuedNow hands one queued prompt to the running turn through promptWhenIdle', async () => {
+test('sendQueuedNow hands one queued prompt to the running turn through steerWhenBusy', async () => {
   const { api } = createMockAgentApi()
   window.agentApi = api
 
@@ -259,7 +259,7 @@ test('sendQueuedNow hands one queued prompt to the running turn through promptWh
   })
   act(() => result.current.sendQueuedNow(result.current.queued[0].id))
 
-  await waitFor(() => expect(api.promptWhenIdle).toHaveBeenCalledWith('session-now', 'steer the running turn'))
+  await waitFor(() => expect(api.steerWhenBusy).toHaveBeenCalledWith('session-now', 'steer the running turn'))
   expect(result.current.queued).toEqual([])
 })
 
@@ -288,7 +288,7 @@ test('a sendMessage given mid-turn still goes straight into the running turn, ne
     result.current.sendMessage('Option B')
   })
 
-  await waitFor(() => expect(api.promptWhenIdle).toHaveBeenCalledWith('session-send-now', 'Option B'))
+  await waitFor(() => expect(api.steerWhenBusy).toHaveBeenCalledWith('session-send-now', 'Option B'))
   expect(result.current.queued).toEqual([])
 })
 
@@ -476,7 +476,7 @@ test('a queued send that expires in the wake gate before reaching the agent rend
   // expired before ever reaching the agent) well before that turn itself times out. That must
   // never look identical to a message the agent actually processed.
   const { api, emit } = createMockAgentApi({
-    promptWhenIdle: vi.fn(async () => ({ ok: false, message: 'expired' }))
+    steerWhenBusy: vi.fn(async () => ({ ok: false, message: 'expired' }))
   })
   window.agentApi = api
 
@@ -562,16 +562,16 @@ test('a turn failure after ACP echoed the user message does not relabel the acce
   expect(result.current.messages[0].failed).toBeUndefined()
 })
 
-test('a queued send does not fire its echo fallback while promptWhenIdle is still pending', async () => {
+test('a queued send does not fire its echo fallback while steerWhenBusy is still pending', async () => {
   // Reproduces a race left by an earlier version of the fallback: it started counting down as
   // soon as the deliver call was *issued*, not once it actually settled. A queued send's
-  // promptWhenIdle promise only resolves once the wake gate genuinely dispatches it (see
+  // steerWhenBusy promise only resolves once the wake gate genuinely dispatches it (see
   // firstmate-captain-wake.ts), which routinely takes far longer than the fallback timeout -
   // so the fallback fired while the message was still legitimately queued, clearing its badge
   // early and duplicating it once the real echo eventually arrived.
   let resolveDelivery: ((result: { ok: boolean }) => void) | undefined
   const { api } = createMockAgentApi({
-    promptWhenIdle: vi.fn(
+    steerWhenBusy: vi.fn(
       () =>
         new Promise((resolve) => {
           resolveDelivery = resolve
@@ -606,7 +606,7 @@ test('a queued send does not fire its echo fallback while promptWhenIdle is stil
   expect(result.current.messages[1].queued).toBe(true)
 
   // Long enough that the fallback would already have fired if it were (incorrectly) armed at
-  // submission time, even though promptWhenIdle itself hasn't resolved yet.
+  // submission time, even though steerWhenBusy itself hasn't resolved yet.
   await new Promise((resolve) => setTimeout(resolve, 100))
   expect(result.current.messages[1].queued).toBe(true)
 

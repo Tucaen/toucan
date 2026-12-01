@@ -7,11 +7,12 @@ export interface AgentPromptDeliveryResult {
 }
 
 /**
- * Picks which agent API a submit should route through: the queue-capable one while the
- * agent is still working on its current turn, the direct one once it's ready for a new turn.
+ * Picks which agent API a submit should route through: the steering one while the agent is still
+ * working on its current turn - the human's own follow-up, the one sender allowed to cut into it -
+ * and the direct one once it's ready for a new turn.
  */
-export function chooseAgentPromptApi<T>(status: string, api: { prompt: T; promptWhenIdle: T }): T {
-  return status === 'working' ? api.promptWhenIdle : api.prompt
+export function chooseAgentPromptApi<T>(status: string, api: { prompt: T; steerWhenBusy: T }): T {
+  return status === 'working' ? api.steerWhenBusy : api.prompt
 }
 
 export interface DispatchOrderSlot {

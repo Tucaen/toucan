@@ -229,7 +229,7 @@ describe('through the conversation', () => {
     expect(result.current.conversation.queued).toEqual([
       { id: expect.any(String), text: 'while busy', images: [image] }
     ])
-    expect(api.promptWhenIdle).not.toHaveBeenCalled()
+    expect(api.steerWhenBusy).not.toHaveBeenCalled()
 
     emit('scheduled-session', { type: 'status', status: 'ready' })
     await waitFor(() =>

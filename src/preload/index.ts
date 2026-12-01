@@ -129,7 +129,7 @@ contextBridge.exposeInMainWorld('projectAvatarApi', projectAvatarApi)
 const agentApi: AgentApi = {
   create: (request) => ipcRenderer.invoke(AGENT_CHANNELS.create, request),
   prompt: (id, content) => ipcRenderer.invoke(AGENT_CHANNELS.prompt, id, content),
-  promptWhenIdle: (id, content) => ipcRenderer.invoke(AGENT_CHANNELS.promptWhenIdle, id, content),
+  steerWhenBusy: (id, content) => ipcRenderer.invoke(AGENT_CHANNELS.steerWhenBusy, id, content),
   setMode: (id, modeId) => ipcRenderer.invoke(AGENT_CHANNELS.setMode, id, modeId),
   setModel: (id, modelId) => ipcRenderer.invoke(AGENT_CHANNELS.setModel, id, modelId),
   setEffort: (id, effortId) => ipcRenderer.invoke(AGENT_CHANNELS.setEffort, id, effortId),

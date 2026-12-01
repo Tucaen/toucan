@@ -16,26 +16,26 @@ import {
 // AgentApi contract and both sides name the channel through AGENT_CHANNELS, so an omission is a
 // compile error.
 
-test('chooseAgentPromptApi routes to promptWhenIdle while working and to prompt while ready', async () => {
+test('chooseAgentPromptApi routes to steerWhenBusy while working and to prompt while ready', async () => {
   const calls: string[] = []
   const prompt = async (id: string, text: string): Promise<{ ok: boolean }> => {
     calls.push(`prompt:${id}:${text}`)
     return { ok: true }
   }
-  const promptWhenIdle = async (id: string, text: string): Promise<{ ok: boolean }> => {
-    calls.push(`promptWhenIdle:${id}:${text}`)
+  const steerWhenBusy = async (id: string, text: string): Promise<{ ok: boolean }> => {
+    calls.push(`steerWhenBusy:${id}:${text}`)
     return { ok: true }
   }
 
-  const workingDeliverer = chooseAgentPromptApi('working', { prompt, promptWhenIdle })
-  assert.equal(workingDeliverer, promptWhenIdle, 'busy submits must route through the queue-capable API')
+  const workingDeliverer = chooseAgentPromptApi('working', { prompt, steerWhenBusy })
+  assert.equal(workingDeliverer, steerWhenBusy, 'busy submits must route through the queue-capable API')
   await workingDeliverer('session-1', 'queued thought')
 
-  const readyDeliverer = chooseAgentPromptApi('ready', { prompt, promptWhenIdle })
+  const readyDeliverer = chooseAgentPromptApi('ready', { prompt, steerWhenBusy })
   assert.equal(readyDeliverer, prompt, 'ready submits must keep using the direct API, unchanged from today')
   await readyDeliverer('session-1', 'immediate thought')
 
-  assert.deepEqual(calls, ['promptWhenIdle:session-1:queued thought', 'prompt:session-1:immediate thought'])
+  assert.deepEqual(calls, ['steerWhenBusy:session-1:queued thought', 'prompt:session-1:immediate thought'])
 })
 
 test('createDispatchOrderGate keeps dispatch in submission order even when an earlier composePrompt resolves later', async () => {

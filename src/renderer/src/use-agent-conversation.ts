@@ -165,7 +165,7 @@ export interface AgentConversationController {
   attachments: AgentImageAttachment[]
   /**
    * Follow-ups submitted while the agent was mid-turn, still held in the renderer. They are
-   * deliberately not handed to `promptWhenIdle` yet: a prompt that has crossed into the adapter
+   * deliberately not handed to `steerWhenBusy` yet: a prompt that has crossed into the adapter
    * (steered into the running turn, or parked in the main-process wake gate) can no longer be
    * withdrawn, so holding them here is what makes withdrawal mean anything.
    */
@@ -237,7 +237,7 @@ export function useAgentConversation(options: AgentConversationOptions): AgentCo
    * own queued flag. Matched by text against an incoming echo (order doesn't matter: an
    * out-of-order or skipped echo must not block a later entry's own echo from matching), with
    * `timer` as the fallback that force-clears this entry if no echo ever arrives. `timer` is only
-   * armed once the underlying deliver call (`prompt`/`promptWhenIdle`) has actually settled -
+   * armed once the underlying deliver call (`prompt`/`steerWhenBusy`) has actually settled -
    * a queued send's deliver call doesn't resolve until the wake gate genuinely dispatches it, so
    * arming the timer any earlier would fire it while the message is still legitimately waiting
    * behind another turn, clearing its badge before its real echo arrives and duplicating it.
@@ -450,7 +450,7 @@ export function useAgentConversation(options: AgentConversationOptions): AgentCo
 
   /**
    * A composer submit while the agent is mid-turn parks the prompt in the local outbox instead of
-   * delivering it. `sendMessage` still goes straight through `promptWhenIdle` (and so
+   * delivering it. `sendMessage` still goes straight through `steerWhenBusy` (and so
    * straight into the running turn via steering), because it carries no composer
    * draft the captain may still want back.
    */

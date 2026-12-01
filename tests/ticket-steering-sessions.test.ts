@@ -14,7 +14,7 @@ import type { AgentProvider } from '../src/shared/agent-provider'
  * The whole loop against a live ACP session: an agent writes a file the ticket board cannot show,
  * Toucan notices through the same listing the board renders, and the agent hears about it as its
  * next prompt once the open turn ends - never steered into that turn, even where the adapter could
- * take it, since a steer interrupts the session as if the human had stopped it.
+ * take it (`AcpSessionManager.promptWhenIdle`).
  *
  * What is proved here and nowhere else is the attribution evidence itself: tool-call `locations`
  * survive the adapter boundary, resolve against the session's own working directory, and count

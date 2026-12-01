@@ -2,7 +2,7 @@ import type { AgentImageAttachment } from './image-attachment-contract'
 
 /**
  * A follow-up the captain submitted while the agent was mid-turn. It is held here, in the
- * renderer, rather than being handed straight to `promptWhenIdle`, precisely so it can still be
+ * renderer, rather than being handed straight to `steerWhenBusy`, precisely so it can still be
  * edited or withdrawn: once a prompt crosses into the adapter - injected through the steering
  * extension or parked in the main-process `PromptWakeGate` - there is no taking it back.
  */

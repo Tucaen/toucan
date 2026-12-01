@@ -46,7 +46,7 @@ export const TERMINAL_CHANNELS = {
 export const AGENT_CHANNELS = {
   create: 'agent:create',
   prompt: 'agent:prompt',
-  promptWhenIdle: 'agent:prompt-when-idle',
+  steerWhenBusy: 'agent:steer-when-busy',
   setMode: 'agent:set-mode',
   setModel: 'agent:set-model',
   setEffort: 'agent:set-effort',

@@ -147,7 +147,7 @@ describe.each(['claude', 'codex'] as const)('%s restored chat transcript', (prov
       })
     )
     expect(mock.api.prompt).not.toHaveBeenCalled()
-    expect(mock.api.promptWhenIdle).not.toHaveBeenCalled()
+    expect(mock.api.steerWhenBusy).not.toHaveBeenCalled()
   })
 })
 

@@ -1485,9 +1485,9 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
       return delivered('answered', sessions.answerQuestion(nodeId, question.id, answer.content))
     }
     if (live.status !== 'working') return delivered('prompt', sessions.startPrompt(nodeId, text))
-    // Queued, never steered: a steer would interrupt the turn as if the human had stopped it. The
-    // text is taken when the turn ends, and the CLI must not sit in a tool call for that long; a
-    // delivery that settles inside the wait means the turn ended and the text ran as a prompt.
+    // Queued, never steered (`AcpSessionManager.promptWhenIdle` says why): the text is taken when
+    // the turn ends, and the CLI must not sit in a tool call for that long. A delivery that settles
+    // inside the wait means the turn ended and the text ran as a prompt.
     let timer: ReturnType<typeof setTimeout> | undefined
     const delivery = sessions
       .promptWhenIdle(nodeId, text)

@@ -305,8 +305,6 @@ test('orchestrator and ticket sessions are told to link files as absolute file U
 })
 
 test('orchestrator and ticket sessions are told a cut-off tool call is a tool error unless the human said stop', () => {
-  // An orchestrator asked the human whether to go on "after you stopped me" when a tool call had
-  // only come back with Claude Code's cancel text; the human had done nothing.
   const instruction = orchestratorInstruction({ cliPath: 'cli.mjs', skillPath: 'SKILL.md' })
   const contract = ticketContract({ path: 'D:\\wt', branch: 'ticket/1' })
   for (const text of [instruction, contract]) {
