@@ -197,7 +197,7 @@ Events that arrive close together come as one message. The message names the eve
 `followup --ticket <id> --text <text>` sends the text to the ticket session and prints `{ ok: true, ticket, delivered }`:
 
 - `answered` - the session had a pending question; the text is its answer, in each question's free-text field. A required question that has only fixed options is refused and waits for the human.
-- `prompt` - the session was idle, or its turn ended within a few seconds; the text starts a new turn.
+- `prompt` - the text started a new turn: the session was idle, or it was working and both its turn and the followup's own turn ended within a few seconds.
 - `queued` - the session was working and takes the text as its next turn when the current one ends. Toucan never puts it into the turn in flight, so a followup never cuts off the session's tool call.
 
 It never answers a tool-permission prompt. While a ticket session waits on one, `followup` is refused: that prompt waits for the human.
