@@ -1,4 +1,5 @@
 import { isFinalAssistantMessage, type AgentMessagePresentation } from './agent'
+import { isToucanOriginText } from './toucan-origin'
 
 export type ConversationTitleSource = 'generated' | 'manual'
 
@@ -79,13 +80,41 @@ export interface ConversationTitleMessage {
  * `isFinalAssistantMessage` is the shared gate, and a second reading of it would be a second
  * answer to what counts as the agent having spoken.
  */
-export function generatedConversationTitle(messages: readonly ConversationTitleMessage[]): string | null {
+export function generatedConversationTitle(
+  messages: readonly ConversationTitleMessage[],
+  options: { orchestrator?: boolean } = {}
+): string | null {
+  const dialogue = options.orchestrator ? humanOrchestratorDialogue(messages) : messages
   return deriveConversationTitle(
-    messages
+    dialogue
       .filter(
         (message): message is ConversationTitleMessage & { role: 'user' | 'assistant' } =>
           message.role === 'user' || isFinalAssistantMessage(message)
       )
       .map(({ role, text, presentation }) => ({ role, text, presentation }))
   )
+}
+
+/**
+ * An orchestrator's transcript is mostly Toucan talking to it: wakes carrying its ticket
+ * sessions' reports, Continue, pacing and question-resolved prompts are all user-role messages,
+ * and the newest of them used to win the title. Only the human's own messages name the node, and
+ * the first is the task - so Toucan-written prompts are dropped, along with the assistant turns
+ * answering them (which are about the child sessions, not the task), and the earliest meaningful
+ * human message wins. Ticket sessions and ordinary chats keep `deriveConversationTitle`'s
+ * newest-message reading.
+ */
+function humanOrchestratorDialogue(messages: readonly ConversationTitleMessage[]): ConversationTitleMessage[] {
+  const human: ConversationTitleMessage[] = []
+  let answeringToucan = false
+  for (const message of messages) {
+    if (message.role === 'user') {
+      answeringToucan = isToucanOriginText(message.text)
+      if (!answeringToucan) human.push(message)
+    } else if (!answeringToucan) {
+      human.push(message)
+    }
+  }
+  const firstTask = human.findIndex((message) => message.role === 'user' && titleLine(message.text) !== null)
+  return firstTask < 0 ? human : human.filter((message, index) => message.role !== 'user' || index === firstTask)
 }

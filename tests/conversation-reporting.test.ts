@@ -18,6 +18,7 @@ import {
   type TurnResultTracking
 } from '../src/renderer/src/conversation-reporting'
 import type { AgentChatMessage } from '../src/shared/agent-transcript'
+import { toucanPrompt } from '../src/shared/toucan-prompt'
 
 const identity: ReportingIdentity = { nodeId: 'node-1', label: 'Fix the tests', sourceId: 'conv-1' }
 
@@ -241,6 +242,52 @@ describe('generatedConversationTitle', () => {
     assert.equal(
       generatedConversationTitle([message({ id: 'u1', role: 'user', text: 'Rename the widget module' })]),
       null
+    )
+  })
+})
+
+describe('generatedConversationTitle for an orchestrator', () => {
+  const wake = toucanPrompt(
+    'ticket 2 completed',
+    'Read more with `status` and `outcome --ticket <id>`; this message never carries the full answer.'
+  )
+  const dialogue = [
+    message({ id: 'u1', role: 'user', text: 'Build the export feature for the reports page' }),
+    message({ id: 'a1', role: 'assistant', text: 'Planned two tickets.' }),
+    message({ id: 'u2', role: 'user', text: wake }),
+    message({ id: 'a2', role: 'assistant', text: 'Ticket 2 finished; merging the branch now.' })
+  ]
+
+  it('titles from the human task, never from a Toucan wake', () => {
+    assert.equal(
+      generatedConversationTitle(dialogue, { orchestrator: true }),
+      'Build the export feature for the reports page'
+    )
+  })
+
+  it('keeps the first human task when a later human message follows a wake', () => {
+    assert.equal(
+      generatedConversationTitle(
+        [...dialogue, message({ id: 'u3', role: 'user', text: 'Also add a CSV download option' })],
+        { orchestrator: true }
+      ),
+      'Build the export feature for the reports page'
+    )
+  })
+
+  it('yields no title while only Toucan has written', () => {
+    assert.equal(generatedConversationTitle(dialogue.slice(2), { orchestrator: true }), null)
+  })
+
+  it('leaves ordinary chats and ticket sessions on the newest-message reading', () => {
+    assert.equal(
+      generatedConversationTitle([
+        message({ id: 'u1', role: 'user', text: 'Build the export feature for the reports page' }),
+        message({ id: 'a1', role: 'assistant', text: 'Done.' }),
+        message({ id: 'u2', role: 'user', text: 'Also add a CSV download option' }),
+        message({ id: 'a2', role: 'assistant', text: 'Added.' })
+      ]),
+      'Also add a CSV download option'
     )
   })
 })

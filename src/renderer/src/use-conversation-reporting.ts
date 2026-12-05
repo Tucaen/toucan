@@ -46,6 +46,8 @@ export interface ConversationReportingOptions {
   sourceId: string
   conversationId?: string
   titleSource?: ConversationTitleSource
+  /** An orchestrator is titled from its human task only, never from Toucan's wake prompts. */
+  orchestrator?: boolean
   /** Outcomes already persisted with the node, so replay does not re-report them. */
   persistedOutcomes?: readonly AgentTurnOutcome[]
   conversation: Pick<
@@ -82,7 +84,7 @@ export interface ConversationReporting {
 }
 
 export function useConversationReporting(options: ConversationReportingOptions): ConversationReporting {
-  const { id, label, selected, sourceId, onAttention: reportAttention } = options
+  const { id, label, selected, sourceId, orchestrator, onAttention: reportAttention } = options
   const { status, approval, decisionRequest, detail, failure, failureKey, messages, activities, plan } =
     options.conversation
 
@@ -117,9 +119,9 @@ export function useConversationReporting(options: ConversationReportingOptions):
       return
     }
     if (!options.conversationId || status !== 'ready') return
-    const title = generatedConversationTitle(messages)
+    const title = generatedConversationTitle(messages, { orchestrator })
     if (title) void onTitleChange(id, title, 'generated').then((saved) => setGeneratedTitleError(!saved))
-  }, [onTitleChange, options.conversationId, options.titleSource, id, messages, status])
+  }, [onTitleChange, options.conversationId, options.titleSource, id, messages, orchestrator, status])
 
   // A turn that finished while the user was looking elsewhere is a result they have not read.
   const turnResultRef = useRef<TurnResultTracking>(initialTurnResultTracking)

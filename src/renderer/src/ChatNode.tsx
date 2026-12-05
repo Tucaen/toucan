@@ -1190,6 +1190,7 @@ export default function ChatNode({ id, data, selected, width }: NodeProps<Termin
     sourceId: data.conversationId ?? data.sessionId,
     conversationId: data.conversationId,
     titleSource: data.titleSource,
+    orchestrator: data.role === ORCHESTRATOR_ROLE,
     persistedOutcomes: data.turnOutcomes,
     conversation,
     onAttention: data.onAttention,
