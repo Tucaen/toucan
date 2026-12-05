@@ -247,9 +247,10 @@ describe('generatedConversationTitle', () => {
 })
 
 describe('generatedConversationTitle for an orchestrator', () => {
+  // The wake as `orchestration.ts` writes it: its last line is what the title used to be.
   const wake = toucanPrompt(
-    'ticket 2 completed',
-    'Read more with `status` and `outcome --ticket <id>`; this message never carries the full answer.'
+    'your ticket sessions reported in',
+    '- #1 finished starting on sonnet\nRead more with `status` and `outcome --ticket <id>`; this message never carries a ticket session transcript.'
   )
   const dialogue = [
     message({ id: 'u1', role: 'user', text: 'Build the export feature for the reports page' }),
