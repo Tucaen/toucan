@@ -1,4 +1,11 @@
 /**
+ * Where a file stands against git, for a picker that shows files git does not track. Tracked is the
+ * absence of a status - the common case costs nothing on the wire - and a directory that is not a
+ * git checkout reports no status at all, because "untracked" there would be a claim nobody checked.
+ */
+export type WorkspaceFileGitStatus = 'untracked' | 'ignored'
+
+/**
  * One entry the composer's `@` picker can offer. Paths are relative to the index's root and
  * always use forward slashes, so a Windows index and the reference the agent finally receives
  * read the same on both sides of the IPC boundary.
@@ -6,6 +13,11 @@
 export interface WorkspaceFileEntry {
   path: string
   directory: boolean
+  /**
+   * `untracked` (new, not ignored) or `ignored` (matched by `.gitignore` or another exclude rule);
+   * absent for a tracked file. A directory carries one only when everything listed under it does.
+   */
+  gitStatus?: WorkspaceFileGitStatus
 }
 
 /**
@@ -22,6 +34,24 @@ export interface WorkspaceFileIndex {
   truncated: boolean
   /** Whether `.gitignore` (and git's other exclude sources) shaped this list. */
   gitignored: boolean
+  /**
+   * The list was asked to include ignored files too (`includeIgnored`), each carrying its status.
+   * `gitignored` stays true in that case: git still decided what is ignored, it just is not hiding it.
+   */
+  includesIgnored?: boolean
+  /**
+   * Ignored directories listed as one entry and deliberately not walked (`node_modules` and its
+   * kind), so the picker can say what it did not open instead of pretending they are empty.
+   */
+  collapsed?: string[]
+}
+
+export interface WorkspaceFileIndexOptions {
+  /**
+   * Also list the files git ignores (build output, local config), marked `ignored`. Off for the
+   * composer's `@` mention, which stays an index of what the project means to contain.
+   */
+  includeIgnored?: boolean
 }
 
 /**
@@ -36,5 +66,5 @@ export interface WorkspaceFilesApi {
    * node's resolved `workingDirectory` - a worktree session must never be offered the checkout's
    * files, since the reference it inserts would point at the wrong tree.
    */
-  index(root: string): Promise<WorkspaceFileIndex>
+  index(root: string, options?: WorkspaceFileIndexOptions): Promise<WorkspaceFileIndex>
 }

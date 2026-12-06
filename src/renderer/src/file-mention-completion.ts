@@ -165,9 +165,15 @@ export function recentMentionPaths(locations: readonly string[], root: string, l
  */
 export function fileMentionExclusionNote(index: WorkspaceFileIndex | null): string | null {
   if (!index) return null
-  const scope = index.gitignored
-    ? 'Files git ignores are hidden (.gitignore and its other exclude rules)'
-    : 'Not a git checkout — build and dependency directories are hidden'
+  let scope: string
+  if (index.includesIgnored) {
+    scope = 'Green: untracked · grey italic: ignored by git'
+    if (index.collapsed?.length) scope += ` · not opened: ${index.collapsed.join(', ')}`
+  } else {
+    scope = index.gitignored
+      ? 'Files git ignores are hidden (.gitignore and its other exclude rules)'
+      : 'Not a git checkout — build and dependency directories are hidden'
+  }
   return index.truncated ? `${scope} · this directory is too large to list in full` : scope
 }
 

@@ -38,6 +38,7 @@ test('the picker lists files only, narrows as you type, and opens the absolute p
   const index: WorkspaceFileIndex = {
     root: 'D:\\Development\\Toucan',
     gitignored: true,
+    includesIgnored: true,
     truncated: false,
     entries: [
       { path: 'docs', directory: true },
@@ -57,7 +58,7 @@ test('the picker lists files only, narrows as you type, and opens the absolute p
 
   await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
   expect(screen.queryByText('docs')).toBeNull()
-  expect(screen.getByText(/Files git ignores are hidden/)).toBeInTheDocument()
+  expect(screen.getByText(/ignored by git/)).toBeInTheDocument()
 
   const search = screen.getByRole('searchbox', { name: 'Search files' })
   fireEvent.change(search, { target: { value: 'tickets' } })
@@ -68,4 +69,33 @@ test('the picker lists files only, narrows as you type, and opens the absolute p
   fireEvent.change(search, { target: { value: 'index' } })
   fireEvent.click(screen.getByRole('button', { name: 'src/main/index.ts' }))
   expect(onOpen).toHaveBeenLastCalledWith('D:\\Development\\Toucan\\src\\main\\index.ts')
+})
+
+test('the picker asks for ignored files too and styles files outside git apart from tracked ones', async () => {
+  const index: WorkspaceFileIndex = {
+    root: '/repo',
+    gitignored: true,
+    includesIgnored: true,
+    truncated: false,
+    collapsed: ['node_modules'],
+    entries: [
+      { path: '.env', directory: false, gitStatus: 'ignored' },
+      { path: 'notes.md', directory: false, gitStatus: 'untracked' },
+      { path: 'README.md', directory: false }
+    ]
+  }
+  const load = vi.fn(async () => index)
+  Object.defineProperty(window, 'workspaceFilesApi', { configurable: true, writable: true, value: { index: load } })
+  render(<FilePickerDialog projectName="Toucan" root="/repo" onCancel={vi.fn()} onOpen={vi.fn()} />)
+
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3))
+  expect(load).toHaveBeenCalledWith('/repo', { includeIgnored: true })
+
+  // Ignored files come after the project's own, whatever the index's order.
+  expect(screen.getAllByRole('option').map((row) => row.textContent)).toEqual(['notes.md', 'README.md', '.env'])
+  expect(screen.getByRole('button', { name: 'README.md' })).not.toHaveAttribute('data-git-status')
+  expect(screen.getByRole('button', { name: 'notes.md' })).toHaveAttribute('data-git-status', 'untracked')
+  expect(screen.getByRole('button', { name: '.env' })).toHaveAttribute('data-git-status', 'ignored')
+  expect(screen.getByRole('button', { name: '.env' })).toHaveAttribute('title', 'Ignored by git')
+  expect(screen.getByText(/not opened: node_modules/)).toBeInTheDocument()
 })

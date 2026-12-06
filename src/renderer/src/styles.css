@@ -7650,6 +7650,20 @@ button.worktree-agent-unread:focus-visible {
   background: #23272f;
 }
 
+/* Files outside git read like an editor's explorer: untracked in green, ignored grey and italic. */
+.file-picker-row[data-git-status='untracked'] span {
+  color: #73c991;
+}
+
+.file-picker-row[data-git-status='ignored'] span {
+  color: var(--neutral-500);
+  font-style: italic;
+}
+
+.file-picker-row[data-git-status='ignored'] svg {
+  opacity: 0.5;
+}
+
 .dialog p.file-picker-note {
   color: var(--neutral-500);
   font-size: 11px;

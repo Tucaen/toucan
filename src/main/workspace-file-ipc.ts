@@ -9,9 +9,11 @@ export function registerWorkspaceFileIpc(
   files: WorkspaceFileIndexReader,
   containment: Pick<WorkspaceContainment, 'contains'>
 ): void {
-  ipc.handle(WORKSPACE_CHANNELS.fileIndex, async (_event, root) =>
+  ipc.handle(WORKSPACE_CHANNELS.fileIndex, async (_event, root, options) =>
     typeof root === 'string' && (await containment.contains(root))
-      ? files.read(root)
+      ? files.read(root, {
+          includeIgnored: (options as { includeIgnored?: unknown } | undefined)?.includeIgnored === true
+        })
       : { root: typeof root === 'string' ? root : '', entries: [], truncated: false, gitignored: false }
   )
 }

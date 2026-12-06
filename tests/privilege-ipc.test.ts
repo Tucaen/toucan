@@ -176,6 +176,24 @@ test('file indexes and GitHub queries cannot name an outside checkout', async ()
     assert.equal(((await call(channel, tmpdir())) as { available: boolean }).available, false)
 })
 
+test('the file index forwards only a literal includeIgnored: true to the reader', async () => {
+  const { ipc, call } = boundary()
+  const seen: unknown[] = []
+  const reader = {
+    read: async (root: string, options?: unknown) => {
+      seen.push(options)
+      return { root, entries: [], truncated: false, gitignored: true }
+    }
+  }
+  registerWorkspaceFileIpc(ipc, reader, { contains: async () => true })
+
+  await call(WORKSPACE_CHANNELS.fileIndex, tmpdir())
+  await call(WORKSPACE_CHANNELS.fileIndex, tmpdir(), { includeIgnored: true })
+  await call(WORKSPACE_CHANNELS.fileIndex, tmpdir(), { includeIgnored: 'yes' })
+
+  assert.deepEqual(seen, [{ includeIgnored: false }, { includeIgnored: true }, { includeIgnored: false }])
+})
+
 test('workspace gates reject relative paths and junction escapes, and accept registered worktrees', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'toucan-privilege-'))
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }))

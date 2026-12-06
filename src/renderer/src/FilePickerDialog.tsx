@@ -13,10 +13,14 @@ export interface FilePickerDialogProps {
   onOpen(path: string): void
 }
 
+const GIT_STATUS_TITLE = { untracked: 'Untracked: git has not been told about this file', ignored: 'Ignored by git' }
+
 /**
  * The canvas's file picker. It reads the same git-aware index the composer's `@` mention
  * uses and ranks with the same rule, so a path found one way is found the other way too; only
- * files are offered, since a directory has nothing to show in a node.
+ * files are offered, since a directory has nothing to show in a node. Unlike the mention it also
+ * asks for the files git ignores, and styles untracked and ignored ones apart from tracked ones
+ * the way an editor's explorer does, so "not in git" is visible before the file is opened.
  */
 export default function FilePickerDialog({ projectName, root, onCancel, onOpen }: FilePickerDialogProps): JSX.Element {
   const [index, setIndex] = useState<WorkspaceFileIndex | null>(null)
@@ -27,7 +31,7 @@ export default function FilePickerDialog({ projectName, root, onCancel, onOpen }
   useEffect(() => {
     let active = true
     window.workspaceFilesApi
-      .index(root)
+      .index(root, { includeIgnored: true })
       .then((next) => {
         if (active) setIndex(next)
       })
@@ -39,7 +43,15 @@ export default function FilePickerDialog({ projectName, root, onCancel, onOpen }
     }
   }, [root])
 
-  const files = useMemo(() => (index?.entries ?? []).filter((entry) => !entry.directory), [index])
+  // Ranking keeps the index's order inside a band, so putting ignored files last is what keeps an
+  // empty or broad query showing the project's own files before its build output.
+  const files = useMemo(() => {
+    const listed = (index?.entries ?? []).filter((entry) => !entry.directory)
+    return [
+      ...listed.filter((entry) => entry.gitStatus !== 'ignored'),
+      ...listed.filter((entry) => entry.gitStatus === 'ignored')
+    ]
+  }, [index])
   const matches = useMemo(() => rankFileMentions(files, query.trim(), []), [files, query])
   const activeIndex = Math.min(highlight, Math.max(matches.length - 1, 0))
   const note = fileMentionExclusionNote(index)
@@ -85,6 +97,8 @@ export default function FilePickerDialog({ projectName, root, onCancel, onOpen }
                 type="button"
                 className="file-picker-row"
                 data-active={position === activeIndex ? 'true' : undefined}
+                data-git-status={entry.gitStatus}
+                title={entry.gitStatus ? GIT_STATUS_TITLE[entry.gitStatus] : undefined}
                 onMouseEnter={() => setHighlight(position)}
                 onClick={() => open(entry.path)}
               >

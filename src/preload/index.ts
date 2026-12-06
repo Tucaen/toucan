@@ -149,7 +149,7 @@ const agentApi: AgentApi = {
 contextBridge.exposeInMainWorld('agentApi', agentApi)
 
 const workspaceFilesApi: WorkspaceFilesApi = {
-  index: (root) => ipcRenderer.invoke(WORKSPACE_CHANNELS.fileIndex, root)
+  index: (root, options) => ipcRenderer.invoke(WORKSPACE_CHANNELS.fileIndex, root, options)
 }
 
 contextBridge.exposeInMainWorld('workspaceFilesApi', workspaceFilesApi)
