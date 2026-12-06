@@ -168,3 +168,89 @@ describe('workspace persistence orchestration', () => {
     expect(restore).not.toHaveBeenCalled()
   })
 })
+
+describe('workspace save only when the content changed', () => {
+  const loadWorkspace = vi.fn()
+  const saveWorkspace = vi.fn()
+
+  /** Lets every pending zero-delay save timer fire, so an absent write is observable. */
+  async function settleSaves(): Promise<void> {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  }
+
+  beforeEach(() => {
+    vi.useRealTimers()
+    loadWorkspace.mockReset().mockResolvedValue({ state: null, recovered: false, unrecoverable: false })
+    saveWorkspace.mockReset().mockResolvedValue({ ok: true })
+    window.workspaceApi = { loadWorkspace, saveWorkspace } as unknown as Window['workspaceApi']
+  })
+
+  function renderPersistence(initialSnapshot: WorkspaceState) {
+    return renderHook(
+      ({ snapshot }: { snapshot: WorkspaceState }) =>
+        useWorkspacePersistence({ snapshot, restore: () => undefined, saveDelayMs: 0 }),
+      { initialProps: { snapshot: initialSnapshot } }
+    )
+  }
+
+  it('does not write when a new snapshot object carries identical content', async () => {
+    const { result, rerender } = renderPersistence(savedWorkspace)
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(result.current.saveStatus).toBe('saved'))
+
+    rerender({ snapshot: structuredClone(savedWorkspace) })
+    await settleSaves()
+
+    expect(saveWorkspace).toHaveBeenCalledTimes(1)
+    expect(result.current.saveStatus).toBe('saved')
+  })
+
+  it('writes when the content changed, and then skips the repeat of that new content', async () => {
+    const { result, rerender } = renderPersistence(savedWorkspace)
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(1))
+
+    const changed: WorkspaceState = { ...savedWorkspace, sidebarCollapsed: true }
+    rerender({ snapshot: changed })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(2))
+    expect(saveWorkspace.mock.calls[1][0]).toEqual(changed)
+    await waitFor(() => expect(result.current.saveStatus).toBe('saved'))
+
+    rerender({ snapshot: structuredClone(changed) })
+    await settleSaves()
+    expect(saveWorkspace).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes a change back to an earlier state, because the last written content is what counts', async () => {
+    const { rerender } = renderPersistence(savedWorkspace)
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(1))
+
+    rerender({ snapshot: { ...savedWorkspace, sidebarCollapsed: true } })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(2))
+
+    rerender({ snapshot: { ...savedWorkspace, sidebarCollapsed: false } })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(3))
+    expect(saveWorkspace.mock.calls[2][0]).toEqual(savedWorkspace)
+  })
+
+  it('retries identical content after a refused save, because nothing was written', async () => {
+    saveWorkspace.mockResolvedValueOnce({ ok: false, error: 'disk full' })
+    const { result, rerender } = renderPersistence(savedWorkspace)
+    await waitFor(() => expect(result.current.saveStatus).toBe('error'))
+
+    rerender({ snapshot: structuredClone(savedWorkspace) })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.saveStatus).toBe('saved'))
+  })
+
+  it('retries identical content after a rejected save', async () => {
+    saveWorkspace.mockRejectedValueOnce(new Error('the IPC channel is gone'))
+    const { result, rerender } = renderPersistence(savedWorkspace)
+    await waitFor(() => expect(result.current.saveStatus).toBe('error'))
+
+    rerender({ snapshot: structuredClone(savedWorkspace) })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.saveStatus).toBe('saved'))
+  })
+})
