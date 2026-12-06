@@ -26,6 +26,14 @@
   --z-chrome: 10;
   --z-popover: 20;
   --z-dialog: 30;
+  /* How often a repeating animation repeats, the only two answers there are. Any running
+     animation keeps the renderer producing frames at the display's refresh rate, so a window with
+     nothing happening must have nothing animating: a state that waits on the user (unread, needs
+     attention, may be stuck) pulses a few times when it appears and then rests on its colours;
+     only work that is actually running (a turn, streaming reasoning) pulses for as long as it runs.
+     Both inherit, which is how a concealed worktree and reduced motion switch them off below. */
+  --attention-pulses: 5;
+  --activity-pulses: infinite;
   /* One scrollbar for the whole app. Both properties inherit, so every scroll
      container below :root gets the chat-node scrollbar without opting in. */
   scrollbar-color: #3b4553 transparent;
@@ -42,6 +50,14 @@
     sans-serif;
   font-synthesis: none;
   text-rendering: geometricPrecision;
+}
+
+/* Asked for less motion, nothing repeats: every state still has its colour and glow to say it. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --attention-pulses: 0;
+    --activity-pulses: 0;
+  }
 }
 
 * {
@@ -211,20 +227,33 @@ button {
 .global-status-chip[data-kind='working'] .global-status-dot {
   background: var(--codex);
   box-shadow: 0 0 9px rgba(113, 169, 255, 0.6);
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--activity-pulses);
 }
 
 .global-status-chip[data-kind='attention'] {
   color: #ffb2b7;
   border-color: #6b2c31;
   background: #2c1618;
-  animation: global-attention-glow 1.6s ease-in-out infinite;
+  position: relative;
+}
+
+/* The glow is a fixed ring faded in and out, not an animated box-shadow: a box-shadow keyframe
+   repaints on the renderer's main thread every frame, which is what kept an idle window busy. */
+.global-status-chip[data-kind='attention']::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 0 0 3px rgba(255, 107, 111, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  animation: global-attention-glow 1.6s ease-in-out var(--attention-pulses);
 }
 
 .global-status-chip[data-kind='attention'] .global-status-dot {
   background: #ff6b6f;
   box-shadow: 0 0 9px rgba(255, 107, 111, 0.7);
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--attention-pulses);
 }
 
 .global-status-chip[data-kind='stalled'] {
@@ -284,7 +313,7 @@ button.global-status-chip:hover {
 
 @keyframes global-attention-glow {
   50% {
-    box-shadow: 0 0 0 3px rgba(255, 107, 111, 0.16);
+    opacity: 1;
   }
 }
 
@@ -905,7 +934,7 @@ button.global-status-chip:hover {
 .project-node-state[data-status='working'] .node-status-indicator {
   background: var(--codex);
   box-shadow: 0 0 9px rgba(113, 169, 255, 0.6);
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--activity-pulses);
 }
 
 /* Teal: the turn is over (not Working's blue) but work is still running (not Idle's green). */
@@ -943,7 +972,7 @@ button.global-status-chip:hover {
 .project-node-state[data-status='attention'] .node-status-indicator {
   background: #efad61;
   box-shadow: 0 0 9px rgba(239, 173, 97, 0.65);
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--attention-pulses);
 }
 
 .project-node-state[data-status='stalled'] {
@@ -953,7 +982,7 @@ button.global-status-chip:hover {
 .project-node-state[data-status='stalled'] .node-status-indicator {
   background: #ff6b6f;
   box-shadow: 0 0 9px rgba(255, 107, 111, 0.7);
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--attention-pulses);
 }
 
 .project-node-state[data-status='exited'] {
@@ -2021,7 +2050,7 @@ button.global-status-chip:hover {
   color: #2c1618;
   border-color: #ff6b6f;
   background: #ff6b6f;
-  animation: attention-pulse 1.6s ease-in-out infinite;
+  animation: attention-pulse 1.6s ease-in-out var(--attention-pulses);
 }
 
 .terminal-host {
@@ -2416,7 +2445,7 @@ button.global-status-chip:hover {
 }
 
 .chat-node .status-dot[data-status='working'] {
-  animation: chat-pulse 1.2s ease-in-out infinite;
+  animation: chat-pulse 1.2s ease-in-out var(--activity-pulses);
 }
 
 .chat-node .status-dot[data-status='auth_required'],
@@ -2432,7 +2461,7 @@ button.global-status-chip:hover {
 .chat-node .status-dot[data-stalled='true'] {
   background: #ff6b6f;
   box-shadow: 0 0 9px rgba(255, 107, 111, 0.7);
-  animation: chat-pulse 1.2s ease-in-out infinite;
+  animation: chat-pulse 1.2s ease-in-out var(--attention-pulses);
 }
 
 @keyframes chat-pulse {
@@ -3710,7 +3739,7 @@ button.global-status-chip:hover {
   color: #d7dce5;
   font-size: 11px;
   font-weight: 500;
-  animation: thought-pulse 1.2s ease-in-out infinite;
+  animation: thought-pulse 1.2s ease-in-out var(--activity-pulses);
 }
 
 /* Queued follow-ups: still local, still withdrawable. See prompt-outbox.ts. */
@@ -4622,6 +4651,10 @@ button.global-status-chip:hover {
    `inert` attribute is what keeps the pointer and the caret out (see `concealedWorktreeNode`). */
 .react-flow__node.worktree-concealed {
   opacity: 0;
+  /* Invisible is not idle: an animation under opacity 0 still costs every frame, so nothing on a
+     concealed canvas animates. The pulses inherit, and come back with the worktree. */
+  --attention-pulses: 0;
+  --activity-pulses: 0;
 }
 
 /* Collapsed, the canvas is taken out of the column and hidden - not removed, and not shrunk:
@@ -4635,6 +4668,8 @@ button.global-status-chip:hover {
   height: var(--worktree-canvas-height);
   visibility: hidden;
   pointer-events: none;
+  --attention-pulses: 0;
+  --activity-pulses: 0;
 }
 
 .worktree-header-action.worktree-collapse {
@@ -4925,7 +4960,7 @@ button.worktree-agent-unread:focus-visible {
 }
 
 .project-orchestrator-toggle[data-attention='true'] svg {
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--attention-pulses);
 }
 
 .project-orchestrator-toggle svg {
@@ -4988,7 +5023,7 @@ button.worktree-agent-unread:focus-visible {
 }
 
 .project-worktree-eye[data-attention='true'] svg {
-  animation: attention-pulse 1.4s ease-in-out infinite;
+  animation: attention-pulse 1.4s ease-in-out var(--attention-pulses);
 }
 
 .project-worktree-eye svg {
@@ -5746,7 +5781,7 @@ button.worktree-agent-unread:focus-visible {
 
 .thought-card[data-streaming='true'] .activity-icon {
   color: #8fb3ff;
-  animation: thought-pulse 1.6s ease-in-out infinite;
+  animation: thought-pulse 1.6s ease-in-out var(--activity-pulses);
 }
 
 @keyframes thought-pulse {
@@ -6880,7 +6915,7 @@ button.worktree-agent-unread:focus-visible {
 
 .ticket-session-chip[data-working='true'] svg {
   color: var(--codex);
-  animation: chat-pulse 1.6s ease-in-out infinite;
+  animation: chat-pulse 1.6s ease-in-out var(--activity-pulses);
 }
 
 .ticket-blockers {

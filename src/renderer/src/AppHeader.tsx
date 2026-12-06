@@ -1,4 +1,5 @@
 import { Puzzle, Route, Settings, ShieldCheck, Smartphone } from 'lucide-react'
+import { useState } from 'react'
 import type { RemoteAccessState } from '../../shared/remote-access'
 import type { WorkspaceProject } from '../../shared/workspace'
 import { AppUpdateChip } from './AppUpdateChip'
@@ -41,6 +42,21 @@ export interface AppHeaderProps {
 }
 
 /**
+ * How many times `count` has risen. Keyed on it, an element is replaced each time the count goes
+ * up and kept as it is when it falls or holds - which is how a finite CSS pulse plays again for
+ * something new without pulsing forever.
+ */
+function useRiseCount(count: number): number {
+  const [seen, setSeen] = useState({ count, rises: 0 })
+  if (count !== seen.count) {
+    const next = { count, rises: count > seen.count ? seen.rises + 1 : seen.rises }
+    setSeen(next)
+    return next.rises
+  }
+  return seen.rises
+}
+
+/**
  * The app header: brand, the global status summary, per-provider account usage, the update chip,
  * the adapter and remote-access buttons, and the active-project chip. Markup and wording only -
  * every figure arrives already decided, so this component holds no workspace state of its own.
@@ -64,6 +80,7 @@ export function AppHeader({
   onOpenPlugins,
   onOpenRemoteAccess
 }: AppHeaderProps): JSX.Element {
+  const unreadRises = useRiseCount(unreadTotal)
   return (
     <header className="app-header">
       <div>
@@ -98,7 +115,7 @@ export function AppHeader({
             {/* Not recomputed from node status: this is the same durable record set the
                 project rows and the nodes themselves count, so the numbers agree. */}
             {unreadTotal > 0 && (
-              <span className="global-status-chip" data-kind="attention" title={describeUnread()}>
+              <span key={unreadRises} className="global-status-chip" data-kind="attention" title={describeUnread()}>
                 <span className="global-status-dot" />
                 {unreadTotal} unread
               </span>
