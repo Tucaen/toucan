@@ -32,6 +32,9 @@ export function useWorkspacePersistence({
   const [saveStatus, setSaveStatus] = useState<WorkspaceSaveStatus>('saving')
   const restoreRef = useRef(restore)
   restoreRef.current = restore
+  // The serialized content of the last save main acknowledged. A new snapshot object with the same
+  // content is not a change, so it is not written again; a refused or failed save leaves this alone.
+  const lastWrittenRef = useRef<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -59,9 +62,17 @@ export function useWorkspacePersistence({
     if (!ready) return
     setSaveStatus('saving')
     const timeout = setTimeout(() => {
+      // Serialized once per debounced save, which the IPC call would do anyway. Comparing the strings
+      // is what lets identical content skip the write; the file already holds exactly this content.
+      const serialized = JSON.stringify(snapshot)
+      if (serialized === lastWrittenRef.current) {
+        setSaveStatus('saved')
+        return
+      }
       void window.workspaceApi
         .saveWorkspace(snapshot)
         .then((result) => {
+          if (result.ok) lastWrittenRef.current = serialized
           setSaveStatus(result.ok ? 'saved' : 'error')
         })
         // A rejected save is the same news as a refused one: without this the status sat on
