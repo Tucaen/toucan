@@ -254,3 +254,31 @@ describe('workspace save only when the content changed', () => {
     await waitFor(() => expect(result.current.saveStatus).toBe('saved'))
   })
 })
+
+describe('workspace save ordering', () => {
+  it('writes a revert that lands while the change it undoes is still being saved', async () => {
+    const loadWorkspace = vi.fn().mockResolvedValue({ state: null, recovered: false, unrecoverable: false })
+    const pending: Array<(value: { ok: boolean }) => void> = []
+    const saveWorkspace = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockImplementation(() => new Promise((resolve) => pending.push(resolve)))
+    window.workspaceApi = { loadWorkspace, saveWorkspace } as unknown as Window['workspaceApi']
+
+    const { rerender } = renderHook(
+      ({ snapshot }: { snapshot: WorkspaceState }) =>
+        useWorkspacePersistence({ snapshot, restore: () => undefined, saveDelayMs: 0 }),
+      { initialProps: { snapshot: savedWorkspace } }
+    )
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(1))
+
+    // B is dispatched and not yet acknowledged; the user then reverts to A.
+    rerender({ snapshot: { ...savedWorkspace, sidebarCollapsed: true } })
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(2))
+    rerender({ snapshot: { ...savedWorkspace, sidebarCollapsed: false } })
+
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledTimes(3))
+    expect(saveWorkspace.mock.calls[2][0]).toEqual(savedWorkspace)
+    pending.forEach((resolve) => resolve({ ok: true }))
+  })
+})

@@ -32,9 +32,10 @@ export function useWorkspacePersistence({
   const [saveStatus, setSaveStatus] = useState<WorkspaceSaveStatus>('saving')
   const restoreRef = useRef(restore)
   restoreRef.current = restore
-  // The serialized content of the last save main acknowledged. A new snapshot object with the same
-  // content is not a change, so it is not written again; a refused or failed save leaves this alone.
-  const lastWrittenRef = useRef<string | null>(null)
+  // The serialized content of the last save dispatched to main. Saves reach main in order, so a
+  // revert after an unacknowledged change is dispatched rather than matched against the older
+  // acknowledged content. A failed save forgets its content so the next identical snapshot retries.
+  const lastDispatchedRef = useRef<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -62,22 +63,29 @@ export function useWorkspacePersistence({
     if (!ready) return
     setSaveStatus('saving')
     const timeout = setTimeout(() => {
-      // Serialized once per debounced save, which the IPC call would do anyway. Comparing the strings
-      // is what lets identical content skip the write; the file already holds exactly this content.
+      // Serialized once per settled debounce; the string comparison is what lets identical content
+      // skip the write. It is an extra pass over the snapshot, not the one the IPC clone makes.
       const serialized = JSON.stringify(snapshot)
-      if (serialized === lastWrittenRef.current) {
+      if (serialized === lastDispatchedRef.current) {
         setSaveStatus('saved')
         return
+      }
+      lastDispatchedRef.current = serialized
+      const forgetIfStillLatest = (): void => {
+        if (lastDispatchedRef.current === serialized) lastDispatchedRef.current = null
       }
       void window.workspaceApi
         .saveWorkspace(snapshot)
         .then((result) => {
-          if (result.ok) lastWrittenRef.current = serialized
+          if (!result.ok) forgetIfStillLatest()
           setSaveStatus(result.ok ? 'saved' : 'error')
         })
         // A rejected save is the same news as a refused one: without this the status sat on
         // 'saving' for the rest of the session and the header never reported unsaved work.
-        .catch(() => setSaveStatus('error'))
+        .catch(() => {
+          forgetIfStillLatest()
+          setSaveStatus('error')
+        })
     }, saveDelayMs)
     return () => clearTimeout(timeout)
   }, [ready, saveDelayMs, snapshot])
