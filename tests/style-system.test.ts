@@ -160,6 +160,17 @@ describe('repeating animations', () => {
     }
   })
 
+  test('no canvas edge is animated: React Flow animates one forever, outside these tokens', () => {
+    const scripts = readdirSync('src/renderer/src', { recursive: true, encoding: 'utf8' })
+      .filter((path) => /\.tsx?$/.test(path))
+      .map((path) => [path, readFileSync(`src/renderer/src/${path}`, 'utf8')] as const)
+    assert.ok(scripts.length > 0)
+    assert.deepEqual(
+      scripts.filter(([, source]) => /\banimated(?::\s*true\b|=\{true\})/.test(source)).map(([path]) => path),
+      []
+    )
+  })
+
   test('the unread chip glows on a pseudo-element, never through an animated box-shadow', () => {
     assert.doesNotMatch(block(".global-status-chip[data-kind='attention']"), /animation/)
     assert.match(block(".global-status-chip[data-kind='attention']::after"), /animation: global-attention-glow\b/)

@@ -153,7 +153,9 @@ export function messagingKey(view: SessionMessagingView): string {
 /**
  * One temporary edge per open ask, from asker to asked. It is drawn only while both ends are on
  * the canvas and goes the moment the ask is answered. Like the lineage edge it is not selectable,
- * deletable or connectable and grants nothing; a chain of asks draws one edge per open ask.
+ * deletable or connectable and grants nothing; a chain of asks draws one edge per open ask. It is
+ * dashed, not `animated`: React Flow's edge animation never ends and repaints on the main thread
+ * every frame, and an open ask can wait for a long time with nothing else happening.
  */
 export function messagingEdges(view: SessionMessagingView, presentNodeIds: ReadonlySet<string>): Edge[] {
   return [...view.messages.values()].filter(isOpenAsk).flatMap((message) =>
@@ -167,7 +169,6 @@ export function messagingEdges(view: SessionMessagingView, presentNodeIds: Reado
             sourceHandle: LINEAGE_SOURCE_HANDLE,
             targetHandle: LINEAGE_TARGET_HANDLE,
             className: MESSAGING_EDGE_CLASS,
-            animated: true,
             selectable: false,
             deletable: false,
             reconnectable: false,

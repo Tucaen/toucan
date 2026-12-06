@@ -47,19 +47,20 @@ export interface AppHeaderProps {
  * something new without pulsing forever.
  */
 function useRiseCount(count: number): number {
-  const [seen, setSeen] = useState({ count, rises: 0 })
-  if (count !== seen.count) {
-    const next = { count, rises: count > seen.count ? seen.rises + 1 : seen.rises }
-    setSeen(next)
+  const [previous, setPrevious] = useState({ count, rises: 0 })
+  if (count !== previous.count) {
+    const next = { count, rises: count > previous.count ? previous.rises + 1 : previous.rises }
+    setPrevious(next)
     return next.rises
   }
-  return seen.rises
+  return previous.rises
 }
 
 /**
  * The app header: brand, the global status summary, per-provider account usage, the update chip,
  * the adapter and remote-access buttons, and the active-project chip. Markup and wording only -
- * every figure arrives already decided, so this component holds no workspace state of its own.
+ * every figure arrives already decided, so this component holds no workspace state of its own; the
+ * one thing it remembers is how often the unread count rose, to replay the chip's pulse.
  */
 export function AppHeader({
   status,
