@@ -925,6 +925,44 @@ function useStickToBottom(followDeps: readonly unknown[]): {
   }
 }
 
+/** The find bar's default distance from the chat's top, used whenever nothing is pinned above it. */
+const FIND_BAR_TOP = 40
+/** The gap between pinned content's bottom edge and the find bar. */
+const FIND_BAR_GAP = 8
+
+/**
+ * Keeps the find bar clear of pinned content (the orchestrator's open questions), which is sticky
+ * at the top of the scroll area and grows or shrinks as questions open and close. The bar floats over
+ * the chat rather than inside the scroll area, so the offset is written to the chat root as a CSS
+ * variable the bar's rule reads; nothing re-renders on a resize. With nothing pinned the variable is
+ * removed and the bar keeps its default place.
+ */
+function useFindBarBelowPinned(
+  rootRef: RefObject<HTMLDivElement>,
+  pinnedRef: RefObject<HTMLDivElement>,
+  pinned: boolean
+): void {
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    const area = pinnedRef.current
+    if (!root) return
+    if (!area) {
+      root.style.removeProperty('--find-bar-top')
+      return
+    }
+    const place = (): void => {
+      const bottom = area.getBoundingClientRect().bottom - root.getBoundingClientRect().top
+      root.style.setProperty('--find-bar-top', `${Math.max(FIND_BAR_TOP, bottom + FIND_BAR_GAP)}px`)
+    }
+    place()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(place)
+    observer.observe(area)
+    return () => observer.disconnect()
+    // `pinned` is the only thing that decides whether `pinnedRef` names an element to observe.
+  }, [rootRef, pinnedRef, pinned])
+}
+
 export function ChatView(groups: ChatViewProps): JSX.Element {
   const { transcript, composer, pending, session, search, messaging } = groups
   // A subagent's tool calls arrive in the same flat feed as the parent's own; these two say
@@ -952,6 +990,9 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
   // change it, so it is recomputed only when the activity list itself does.
   const shellLaunches = useMemo(() => indexShellLaunches(transcript.activities), [transcript.activities])
   const rootRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef<HTMLDivElement>(null)
+  const pinned = Boolean(session.pinned)
+  useFindBarBelowPinned(rootRef, pinnedRef, pinned)
   const searchContentKey = useMutationContentKey(scrollRef, search?.open ?? false)
   const transcriptEntries = useMemo(() => {
     const entries = [
@@ -1034,7 +1075,11 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
           <SubagentActivitiesContext.Provider value={subagentActivities}>
             <SessionCommandsContext.Provider value={transcript.commands ?? []}>
               <div className="chat-scroll nodrag nopan" ref={scrollRef} onScroll={onScroll}>
-                {session.pinned}
+                {pinned && (
+                  <div className="chat-pinned" ref={pinnedRef}>
+                    {session.pinned}
+                  </div>
+                )}
                 {!authVisible &&
                   transcript.messages.length === 0 &&
                   (transcript.outcomes?.length ?? 0) === 0 &&

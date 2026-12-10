@@ -84,7 +84,8 @@ export function TestChatView(props: TestChatViewProps): JSX.Element {
         setFocusMode,
         focusShortcutEnabled,
         empty,
-        statusBar
+        statusBar,
+        pinned: props.pinned
       }}
       search={props.search}
     />

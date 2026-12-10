@@ -4358,7 +4358,7 @@ button.global-status-chip:hover {
 .agent-chat .node-find-bar {
   position: absolute;
   z-index: var(--z-base);
-  top: 40px;
+  top: var(--find-bar-top, 40px);
   right: 12px;
   width: min(380px, calc(100% - 24px));
   border: 1px solid #2f3644;
@@ -8150,6 +8150,14 @@ button.worktree-agent-unread:focus-visible {
   background: color-mix(in srgb, #8c4f55 12%, #1d222b);
   color: #efb0b3;
   font-size: 12px;
+}
+
+/* The wrapper is what sticks: a sticky child cannot leave its own containing block, so the strip inside
+   it needs a wrapper that is as tall as the content and sticks itself. The chat measures it to place the find bar. */
+.agent-chat .chat-pinned {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-control);
 }
 
 /* Open questions pinned for the human at the top of an orchestrator's transcript (#3): one row in

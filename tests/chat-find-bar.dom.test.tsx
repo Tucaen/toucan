@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TestChatView as ChatView, type TestChatViewProps as ChatViewProps } from './dom/chat-view-fixture'
 
 /*
@@ -90,4 +90,81 @@ test('Escape hands the close back to the node', () => {
   const { onClose } = renderChatView({ messages })
   fireEvent.keyDown(input(), { key: 'Escape' })
   expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+/*
+ * Pinned content (the orchestrator's open questions) sits at the top of the scroll area and is
+ * sticky there, so the bar floats below it, following the pinned area's measured bottom. jsdom lays
+ * nothing out, so the measurement is stubbed and the observer's callback is driven by hand.
+ */
+describe('with something pinned at the top of the transcript', () => {
+  let observers: Array<() => void> = []
+
+  beforeEach(() => {
+    observers = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(): void {
+          observers.push(this.callback)
+        }
+        unobserve(): void {}
+        disconnect(): void {
+          observers = observers.filter((callback) => callback !== this.callback)
+        }
+      }
+    )
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  const pinnedArea = (): HTMLElement => document.querySelector<HTMLElement>('.chat-pinned') as HTMLElement
+  const barTop = (): string =>
+    document.querySelector<HTMLElement>('.agent-chat')?.style.getPropertyValue('--find-bar-top') ?? ''
+
+  /** Makes the pinned area's bottom edge `bottom` px below the chat, then reports the resize the way a browser would. */
+  function layOutPinnedBottomAt(bottom: number): void {
+    pinnedArea().getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom, width: 0, height: bottom, toJSON: () => ({}) }) as DOMRect
+    observers.forEach((callback) => callback())
+  }
+
+  test('the bar starts 8px below the pinned area', () => {
+    renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
+    layOutPinnedBottomAt(96)
+    expect(barTop()).toBe('104px')
+  })
+
+  test('the bar follows the pinned area as it grows and shrinks', () => {
+    renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
+    layOutPinnedBottomAt(96)
+    layOutPinnedBottomAt(220)
+    expect(barTop()).toBe('228px')
+    layOutPinnedBottomAt(30)
+    expect(barTop()).toBe('40px')
+  })
+
+  test('a bar that is still open keeps working below the pinned area', () => {
+    renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
+    layOutPinnedBottomAt(96)
+    fireEvent.change(input(), { target: { value: 'alpha' } })
+    expect(count()).toBe('1 of 2')
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(count()).toBe('2 of 2')
+  })
+
+  test('with nothing pinned the bar keeps its default place', () => {
+    renderChatView({ messages })
+    expect(document.querySelector('.chat-pinned')).toBeNull()
+    expect(barTop()).toBe('')
+  })
+
+  test('the offset is dropped when the pinned area goes away', () => {
+    const { rerender } = renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
+    layOutPinnedBottomAt(96)
+    expect(barTop()).toBe('104px')
+    rerender({ messages, pinned: undefined })
+    expect(barTop()).toBe('')
+  })
 })
