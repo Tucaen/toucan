@@ -934,20 +934,17 @@ const FIND_BAR_GAP = 8
  * Keeps the find bar clear of pinned content (the orchestrator's open questions), which is sticky
  * at the top of the scroll area and grows or shrinks as questions open and close. The bar floats over
  * the chat rather than inside the scroll area, so the offset is written to the chat root as a CSS
- * variable the bar's rule reads; nothing re-renders on a resize. The pinned area is measured where it
- * is drawn, so it is re-measured on scroll too, since sticking moves it. With nothing pinned, or a
- * pinned area that holds nothing yet, the variable is removed and the bar keeps its default place.
+ * variable the bar's rule reads; nothing re-renders on a resize. The pinned area is sticky at the top of the
+ * scroll area, so its position only changes when its own height does. With nothing pinned, or a pinned area that holds nothing yet, the variable is removed and the bar keeps its default place.
  */
 function useFindBarBelowPinned(
   rootRef: RefObject<HTMLDivElement>,
-  scrollRef: RefObject<HTMLDivElement>,
   pinnedRef: RefObject<HTMLDivElement>,
   hasPinned: boolean
 ): void {
   useLayoutEffect(() => {
     const root = rootRef.current
     const area = pinnedRef.current
-    const scroll = scrollRef.current
     if (!root) return
     if (!area) {
       root.style.removeProperty('--find-bar-top')
@@ -965,13 +962,9 @@ function useFindBarBelowPinned(
     place()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
     observer?.observe(area)
-    scroll?.addEventListener('scroll', place, { passive: true })
-    return () => {
-      observer?.disconnect()
-      scroll?.removeEventListener('scroll', place)
-    }
+    return () => observer?.disconnect()
     // `hasPinned` is the only thing that decides whether `pinnedRef` names an element to observe.
-  }, [rootRef, scrollRef, pinnedRef, hasPinned])
+  }, [rootRef, pinnedRef, hasPinned])
 }
 
 export function ChatView(groups: ChatViewProps): JSX.Element {
@@ -1003,7 +996,7 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef<HTMLDivElement>(null)
   const hasPinned = Boolean(session.pinned)
-  useFindBarBelowPinned(rootRef, scrollRef, pinnedRef, hasPinned)
+  useFindBarBelowPinned(rootRef, pinnedRef, hasPinned)
   const searchContentKey = useMutationContentKey(scrollRef, search?.open ?? false)
   const transcriptEntries = useMemo(() => {
     const entries = [

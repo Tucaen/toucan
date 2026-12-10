@@ -173,14 +173,4 @@ describe('with something pinned at the top of the transcript', () => {
     layOutPinnedBottomAt(0)
     expect(barTop()).toBe('')
   })
-
-  test('the bar follows the pinned area when the transcript scrolls under it', () => {
-    renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
-    layOutPinnedBottomAt(96)
-    // Sticking moves the area to the top of the scrollport, so its bottom edge rises without any resize.
-    pinnedArea().getBoundingClientRect = () =>
-      ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 52, width: 0, height: 52, toJSON: () => ({}) }) as DOMRect
-    fireEvent.scroll(document.querySelector('.chat-scroll') as HTMLElement)
-    expect(barTop()).toBe('60px')
-  })
 })
