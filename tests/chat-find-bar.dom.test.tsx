@@ -145,7 +145,7 @@ describe('with something pinned at the top of the transcript', () => {
     expect(barTop()).toBe('40px')
   })
 
-  test('a bar that is still open keeps working below the pinned area', () => {
+  test('find navigation still counts with something pinned', () => {
     renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
     layOutPinnedBottomAt(96)
     fireEvent.change(input(), { target: { value: 'alpha' } })
@@ -166,5 +166,21 @@ describe('with something pinned at the top of the transcript', () => {
     expect(barTop()).toBe('104px')
     rerender({ messages, pinned: undefined })
     expect(barTop()).toBe('')
+  })
+
+  test('a pinned area that holds nothing yet leaves the bar in its default place', () => {
+    renderChatView({ messages, pinned: <div /> })
+    layOutPinnedBottomAt(0)
+    expect(barTop()).toBe('')
+  })
+
+  test('the bar follows the pinned area when the transcript scrolls under it', () => {
+    renderChatView({ messages, pinned: <div>Q1: Ship it?</div> })
+    layOutPinnedBottomAt(96)
+    // Sticking moves the area to the top of the scrollport, so its bottom edge rises without any resize.
+    pinnedArea().getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 52, width: 0, height: 52, toJSON: () => ({}) }) as DOMRect
+    fireEvent.scroll(document.querySelector('.chat-scroll') as HTMLElement)
+    expect(barTop()).toBe('60px')
   })
 })
