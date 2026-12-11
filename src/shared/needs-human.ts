@@ -143,7 +143,10 @@ function chatPath(chatId: string): string {
   return `/chats/${encodeURIComponent(chatId)}`
 }
 
-/** Where tapping a condition lands: the chat, or an orchestrator's pinned-questions view. */
+/**
+ * Where tapping a condition lands: the chat, or an orchestrator's pinned-questions view.
+ * @internal exported for tests
+ */
 export function needsHumanPath(condition: Pick<NeedsHumanCondition, 'kind' | 'chatId'>): string {
   return condition.kind === 'question' ? `${chatPath(condition.chatId)}/questions` : chatPath(condition.chatId)
 }

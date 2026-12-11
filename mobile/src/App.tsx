@@ -17,6 +17,7 @@ import {
 } from './chat-list'
 import { ChevronDown, GitBranch, Network } from 'lucide-react'
 import AppUpdatePanel from './AppUpdatePanel'
+import NotificationsPanel from './NotificationsPanel'
 import ChatKindBadge from './ChatKindBadge'
 import ChatScreen from './ChatScreen'
 import {
@@ -605,6 +606,7 @@ function ChatListScreen({
       {/* Updating is a question about the host, not about any chat, so it lives with the host's
           other glance answers on the screen opened first. */}
       <AppUpdatePanel host={host} offline={offline} onUnauthorized={onUnauthorized} />
+      <NotificationsPanel host={host} offline={offline} onUnauthorized={onUnauthorized} />
 
       {/* The list's one action. Offered even while the desktop is quiet: a workspace with nothing
           open is exactly when starting something is the useful thing to do. */}

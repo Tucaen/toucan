@@ -8,6 +8,8 @@ import {
   type RemoteRestartReply
 } from '../../src/shared/remote-app-update'
 import type { RemoteChatSpawnRequest } from '../../src/shared/remote-spawn'
+// Types only: the page must not share a module with the service worker (see `service-worker-push.ts`).
+import type { RemotePushStatus, RemotePushSubscription } from '../../src/shared/remote-push'
 import type { RemoteHistoryOpenRequest, RemoteHistoryPage } from '../../src/shared/remote-history'
 import { isAgentProvider } from '../../src/shared/agent-provider'
 import { remoteFileRequestPath } from '../../src/shared/remote-file'
@@ -534,6 +536,51 @@ export async function fetchLocalImage(
 }
 
 /** The host's own reason for a refusal when it gave one, else the status it replied with. */
+/**
+ * The host's VAPID key and whether this phone's endpoint is subscribed there (#2). A host too old to
+ * send notifications answers 404, which arrives here as an ordinary failure: no toggle is offered.
+ */
+export async function fetchPushStatus(host: HostEndpoint, endpoint?: string): Promise<RemoteResult<RemotePushStatus>> {
+  const query = endpoint === undefined ? '' : `?endpoint=${encodeURIComponent(endpoint)}`
+  const result = await request(`/api/push${query}`, host)
+  if (!result.ok) return result
+  try {
+    const value = (await result.value.json()) as Partial<RemotePushStatus>
+    if (typeof value.publicKey !== 'string' || typeof value.subscribed !== 'boolean')
+      return { ok: false, kind: 'unreachable', message: 'Unreadable reply' }
+    return { ok: true, value: { publicKey: value.publicKey, subscribed: value.subscribed } }
+  } catch (error) {
+    return { ok: false, kind: 'unreachable', message: error instanceof Error ? error.message : 'Unreadable reply' }
+  }
+}
+
+/** Registers this phone's subscription with the host, naming the phone's own id for the host. */
+export async function subscribePush(
+  host: HostEndpoint,
+  subscription: RemotePushSubscription,
+  hostId: string
+): Promise<RemoteResult<true>> {
+  const sent = await send('/api/push/subscribe', host, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ subscription, hostId })
+  })
+  if (!sent.ok) return sent
+  if (sent.value.ok) return { ok: true, value: true }
+  return { ok: false, kind: 'unreachable', message: hostRefusal(await readJsonBody(sent.value), sent.value.status) }
+}
+
+export async function unsubscribePush(host: HostEndpoint, endpoint: string): Promise<RemoteResult<true>> {
+  const sent = await send('/api/push/unsubscribe', host, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ endpoint })
+  })
+  if (!sent.ok) return sent
+  if (sent.value.ok) return { ok: true, value: true }
+  return { ok: false, kind: 'unreachable', message: hostRefusal(await readJsonBody(sent.value), sent.value.status) }
+}
+
 function hostRefusal(payload: { error?: unknown } | null, status: number): string {
   return typeof payload?.error === 'string' ? payload.error : `Host replied ${status}`
 }

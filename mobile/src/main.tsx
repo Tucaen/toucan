@@ -2,7 +2,24 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { installServiceWorker } from './install-support'
+import { notificationLinkSelection, notificationTarget } from './push-support'
+import { rememberHostDirectory, storedHostDirectory } from './remote-client'
 import './styles.css'
+
+// A notification's link names its host (#2). Applied before the first render, so the app opens on
+// that host's chat rather than mounting the previous host's screen and then switching.
+const link = notificationLinkSelection(window.location.search, storedHostDirectory())
+if (link) {
+  rememberHostDirectory(link.directory)
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}${link.search}`)
+}
+
+// A tapped notification while the app is already open: the worker focuses this window and names
+// the target, and a full load is the one path that applies the host selection above.
+navigator.serviceWorker?.addEventListener('message', (event: MessageEvent) => {
+  const target = notificationTarget(event.data)
+  if (target) window.location.assign(target)
+})
 
 const root = document.getElementById('root')
 if (!root) throw new Error('Missing #root')

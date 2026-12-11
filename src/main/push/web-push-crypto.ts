@@ -39,10 +39,12 @@ export interface VapidKeys {
 const RECORD_SIZE = 4096
 const TAG_LENGTH = 16
 
+/** @internal exported for tests */
 export function base64UrlEncode(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url')
 }
 
+/** @internal exported for tests */
 export function base64UrlDecode(text: string): Buffer {
   return Buffer.from(text, 'base64url')
 }

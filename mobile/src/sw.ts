@@ -1,5 +1,11 @@
 import { cacheFirst, shellFirst, type ServiceWorkerRuntime } from './service-worker-cache'
 import { fetchPlan, PRECACHED_SHELL, CLIENT_CACHE, staleCacheNames, type FetchPlan } from './service-worker-policy'
+import {
+  notificationForPush,
+  openNotificationTarget,
+  type NotificationClickRuntime,
+  type NotificationDisplay
+} from './service-worker-push'
 
 /**
  * The phone client's service worker: the minimum that makes the app installable, plus a shell the
@@ -30,13 +36,26 @@ interface FetchEventLike extends ExtendableEventLike {
   respondWith(response: Response | Promise<Response>): void
 }
 
-declare const self: ServiceWorkerRuntime & {
-  readonly clients: { claim(): Promise<void> }
-  readonly location: { origin: string }
-  skipWaiting(): Promise<void>
-  addEventListener(type: 'install' | 'activate', listener: (event: ExtendableEventLike) => void): void
-  addEventListener(type: 'fetch', listener: (event: FetchEventLike) => void): void
+interface PushEventLike extends ExtendableEventLike {
+  readonly data: { text(): string } | null
 }
+
+interface NotificationEventLike extends ExtendableEventLike {
+  readonly notification: { readonly data: unknown; close(): void }
+}
+
+declare const self: ServiceWorkerRuntime &
+  NotificationClickRuntime & {
+    readonly clients: NotificationClickRuntime['clients'] & { claim(): Promise<void> }
+    readonly registration: {
+      showNotification(title: string, options: NotificationDisplay['options']): Promise<void>
+    }
+    skipWaiting(): Promise<void>
+    addEventListener(type: 'install' | 'activate', listener: (event: ExtendableEventLike) => void): void
+    addEventListener(type: 'fetch', listener: (event: FetchEventLike) => void): void
+    addEventListener(type: 'push', listener: (event: PushEventLike) => void): void
+    addEventListener(type: 'notificationclick', listener: (event: NotificationEventLike) => void): void
+  }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -70,4 +89,22 @@ self.addEventListener('fetch', (event) => {
   // browser performs the request itself, headers, redirects and all.
   if (plan === 'shell') event.respondWith(shellFirst(self, event.request))
   else if (plan === 'immutable-asset') event.respondWith(cacheFirst(self, event.request))
+})
+
+// "Toucan needs you" (#2). These fire in the per-host notification registrations (see
+// `push-support.ts`), which control no page, so `fetch` above never runs there.
+self.addEventListener('push', (event) => {
+  let text: string | null
+  try {
+    text = event.data?.text() ?? null
+  } catch {
+    text = null
+  }
+  const { title, options } = notificationForPush(text)
+  event.waitUntil(self.registration.showNotification(title, options))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(openNotificationTarget(self, event.notification.data))
 })

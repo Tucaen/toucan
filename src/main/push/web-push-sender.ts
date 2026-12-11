@@ -26,6 +26,7 @@ export interface WebPushSendOptions {
 /**
  * Who is sending, as VAPID's `sub` claim. It identifies the *application* to the push service and
  * is sent with every message, so it is Toucan's public project address - never the user's mail.
+ * @internal exported for tests
  */
 export const VAPID_SUBJECT = 'https://github.com/Tucaen/toucan'
 
