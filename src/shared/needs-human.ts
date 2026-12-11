@@ -99,7 +99,7 @@ export function needsHumanFromOrchestration(
   return conditions
 }
 
-export const NEEDS_HUMAN_KIND_LABELS: Record<NeedsHumanKind, string> = {
+const NEEDS_HUMAN_KIND_LABELS: Record<NeedsHumanKind, string> = {
   approval: 'Tool permission',
   decision: 'Question from the agent',
   question: 'Pinned question',
@@ -111,6 +111,7 @@ export const NEEDS_HUMAN_KIND_LABELS: Record<NeedsHumanKind, string> = {
  * The query parameter a notification's link names its host by. The phone's routes deliberately
  * carry no host (see `mobile/src/routes.ts`), but a push can arrive from any paired host, so the link
  * has to say which one to select before the chat path means anything.
+ * @internal exported for tests
  */
 export const NEEDS_HUMAN_HOST_PARAM = 'host'
 
@@ -194,13 +195,15 @@ export function needsHumanPayload(
   }
   const lines = conditions.slice(0, 3).map(describe)
   if (conditions.length > 3) lines.push(`and ${conditions.length - 3} more`)
-  // One chat with several waits opens that chat; waits spread over chats open the list.
+  // One chat with several waits opens that chat - its pinned questions when that is all they are;
+  // waits spread over chats open the list.
   const single = chats.size === 1
+  const allQuestions = conditions.every((condition) => condition.kind === 'question')
   return {
     v: 1,
     title: `Toucan needs you (${conditions.length})`,
     body: lines.join('\n'),
-    url: withHost(single ? chatPath(first.chatId) : '/', host),
+    url: withHost(single ? (allQuestions ? needsHumanPath(first) : chatPath(first.chatId)) : '/', host),
     tag: single ? `toucan:${hostTag}:${first.chatId}` : `toucan:${hostTag}`
   }
 }

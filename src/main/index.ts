@@ -1097,17 +1097,20 @@ void app.whenReady().then(async () => {
   // "Toucan needs you" on a paired phone (#2). Opt-in per phone, and only while the listener is up.
   // Someone actively at the desktop (a Toucan window focused and input within the last minute) is
   // not paged: the canvas's own attention badges already reach them.
+  // Every `remote.*` below runs from a timer or a request, never during construction: `remote` is
+  // declared after this, and reading it synchronously here would throw.
+  const pushLog = mainLog('phone notifications')
   const pushNotifications = createPushNotifications({
     store: createPushStore({
       path: join(app.getPath('userData'), 'push-notifications.json'),
-      vault: createSafeStorageVault(safeStorage, mainLog('phone notifications')),
-      log: mainLog('phone notifications')
+      vault: createSafeStorageVault(safeStorage, pushLog),
+      log: pushLog
     }),
     workspace: () => remote.workspace(),
     orchestration: () => remote.orchestration,
     listening: () => remote.state().listening,
     attended: () => BrowserWindow.getFocusedWindow() !== null && powerMonitor.getSystemIdleTime() < 60,
-    log: mainLog('phone notifications')
+    log: pushLog
   })
   agentEvents.observe((id, event) => pushNotifications.observe(id, event))
   notifyOrchestrationChanged = () => pushNotifications.orchestrationChanged()

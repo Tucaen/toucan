@@ -44,6 +44,9 @@ export interface PushStoreOptions {
 /** More phones than anyone pairs; past it the oldest subscription makes room. */
 const SUBSCRIPTION_LIMIT = 20
 
+/** No key, no subscriptions: a first run, or a key this PC cannot open. */
+const EMPTY: StoredRecord = { version: 1, publicKey: '', subscriptions: [] }
+
 interface StoredRecord {
   version: 1
   publicKey: string
@@ -70,20 +73,19 @@ export function createPushStore(options: PushStoreOptions): PushStore {
   const now = options.now ?? Date.now
   const generateKeys = options.generateKeys ?? generateVapidKeys
 
+  /** The keys are absent until a phone first asks for them; subscriptions are always present. */
   interface State {
-    keys: VapidKeys
+    keys: VapidKeys | null
     subscriptions: StoredPushSubscription[]
   }
 
   /** Set whenever the file on disk is not already the record in its final, sealed shape. */
   let rewrite = false
-  const fresh = (): StoredRecord => {
-    rewrite = true
-    const keys = generateKeys()
-    return { version: 1, publicKey: keys.publicKey, privateKey: keys.privateKey, subscriptions: [] }
-  }
 
-  /** Reads the file into the *plain* shape: `privateKeySealed` never survives a parse. */
+  /**
+   * Reads the file into the in-memory shape (plain key, never `privateKeySealed`); a key that will
+   * not open here is dropped, and the subscriptions with it.
+   */
   const parse = (value: unknown): StoredRecord | null => {
     if (!value || typeof value !== 'object' || (value as StoredRecord).version !== 1) return null
     const stored = value as StoredRecord
@@ -91,15 +93,15 @@ export function createPushStore(options: PushStoreOptions): PushStore {
       typeof stored.privateKeySealed === 'string' ? vault.open(stored.privateKeySealed) : stored.privateKey
     if (!isVapidKeys({ publicKey: stored.publicKey, privateKey })) {
       options.log?.('the stored push key could not be opened on this PC; phones must turn notifications on again')
-      return fresh()
+      return EMPTY
     }
-    const subscriptions = Array.isArray(stored.subscriptions) ? stored.subscriptions.filter(isStoredSubscription) : []
     // A key written in the clear by a host that had no keyring then is sealed once it has one.
     if (typeof stored.privateKeySealed !== 'string') rewrite = true
+    const subscriptions = Array.isArray(stored.subscriptions) ? stored.subscriptions.filter(isStoredSubscription) : []
     return { version: 1, publicKey: stored.publicKey, privateKey: privateKey as string, subscriptions }
   }
 
-  const toStored = (state: State): StoredRecord => {
+  const toStored = (state: State & { keys: VapidKeys }): StoredRecord => {
     const sealed = vault.seal(state.keys.privateKey)
     return {
       version: 1,
@@ -112,34 +114,42 @@ export function createPushStore(options: PushStoreOptions): PushStore {
   const store = createDurableJsonStoreSync<StoredRecord>({
     path: options.path,
     parse,
-    fallback: fresh,
+    fallback: () => EMPTY,
     log: options.log
   })
+  const fromRecord = (record: StoredRecord): State => {
+    const keys = { publicKey: record.publicKey, privateKey: record.privateKey }
+    return isVapidKeys(keys) ? { keys, subscriptions: record.subscriptions } : { keys: null, subscriptions: [] }
+  }
+
   /**
-   * Read on first use rather than at construction, so an install that never turns notifications on
-   * never generates a key or writes a file.
+   * Read on first use. Counting subscriptions never mints a key or writes a file, so an install that
+   * never turns notifications on has neither; the key is generated when a phone first asks for it.
    */
   let loaded: State | null = null
-  const current = (): State => {
-    if (loaded) return loaded
-    const initial = store.read()
-    const keys = { publicKey: initial.publicKey, privateKey: initial.privateKey ?? '' }
-    loaded = isVapidKeys(keys)
-      ? { keys, subscriptions: initial.subscriptions }
-      : { keys: generateKeys(), subscriptions: [] }
-    if (rewrite || !isVapidKeys(keys)) store.save(toStored(loaded))
-    return loaded
-  }
-  const persist = (next: State): void => {
+  const current = (): State => (loaded ??= fromRecord(store.read()))
+  const persist = (next: State & { keys: VapidKeys }): void => {
     loaded = next
+    rewrite = false
     store.save(toStored(next))
+  }
+  const withKeys = (): State & { keys: VapidKeys } => {
+    const state = current()
+    if (state.keys) {
+      const ready = { ...state, keys: state.keys }
+      if (rewrite) persist(ready)
+      return ready
+    }
+    const fresh = { keys: generateKeys(), subscriptions: [] }
+    persist(fresh)
+    return fresh
   }
 
   return {
-    vapidKeys: () => current().keys,
+    vapidKeys: () => withKeys().keys,
     subscriptions: () => current().subscriptions,
     subscribe(subscription, hostId): void {
-      const state = current()
+      const state = withKeys()
       const others = state.subscriptions.filter((entry) => entry.endpoint !== subscription.endpoint)
       const entry: StoredPushSubscription = {
         endpoint: subscription.endpoint,
@@ -151,14 +161,15 @@ export function createPushStore(options: PushStoreOptions): PushStore {
     },
     unsubscribe(endpoint): boolean {
       const state = current()
+      if (!state.keys) return false
       const remaining = state.subscriptions.filter((entry) => entry.endpoint !== endpoint)
       if (remaining.length === state.subscriptions.length) return false
-      persist({ ...state, subscriptions: remaining })
+      persist({ ...state, keys: state.keys, subscriptions: remaining })
       return true
     },
     clear(): void {
       const state = current()
-      if (state.subscriptions.length > 0) persist({ ...state, subscriptions: [] })
+      if (state.keys && state.subscriptions.length > 0) persist({ keys: state.keys, subscriptions: [] })
     }
   }
 }

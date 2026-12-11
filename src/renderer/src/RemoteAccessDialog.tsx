@@ -7,6 +7,7 @@ import {
   type RemoteAccessSettings,
   type RemoteAccessState
 } from '../../shared/remote-access'
+import type { PushTestResult } from '../../shared/remote-push'
 
 /**
  * Where the user turns remote access on and pairs a phone. It renders the host's state and hands
@@ -35,7 +36,7 @@ export function RemoteAccessDialog({
   onApply(settings: RemoteAccessSettings): void
   onRegenerate(): void
   onCopyToken(token: string): void
-  onSendTestNotification(): Promise<{ sent: number; failed: number }>
+  onSendTestNotification(): Promise<PushTestResult>
   onClearNotifications(): void
   onClose(): void
 }): JSX.Element {
@@ -215,7 +216,7 @@ function PhoneNotifications({
 }: {
   devices: number
   busy: boolean
-  onSendTest(): Promise<{ sent: number; failed: number }>
+  onSendTest(): Promise<PushTestResult>
   onClear(): void
 }): JSX.Element {
   const [testing, setTesting] = useState(false)

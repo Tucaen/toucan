@@ -3125,7 +3125,7 @@ function Canvas(): JSX.Element {
                 onRegenerate={() => void remoteAccess.regenerateToken()}
                 onCopyToken={(token) => window.shellApi.copyText(token)}
                 onSendTestNotification={() => window.remoteApi.sendTestNotification()}
-                onClearNotifications={() => void window.remoteApi.clearNotifications()}
+                onClearNotifications={() => void window.remoteApi.clearNotifications().catch(() => undefined)}
                 onClose={() => setRemoteAccessOpen(false)}
               />
             )}

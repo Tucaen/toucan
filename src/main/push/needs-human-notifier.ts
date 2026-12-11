@@ -19,9 +19,11 @@ import {
  *   (so a request answered at the desk within seconds never leaves it, and the approval plus the
  *   question a turn raises together arrive as one), and after a push the next one waits out the fold
  *   window, carrying everything that came due meanwhile.
- * - **Nobody is paged who is already looking.** At send time the desktop being attended (focused and
- *   in use) or push being inactive means the due conditions are *handled*, not deferred - a backlog
- *   released the moment the user turns notifications on would be exactly the wrong first impression.
+ * - **Nobody is paged who is already looking.** At send time an attended desktop (focused and in
+ *   use) *defers* the due conditions: they are checked again a fold window later and pushed then if
+ *   they are still pending, so a prompt raised while the user was at the desk still reaches them
+ *   once they walk away. Push being inactive instead marks them *handled* - a backlog released the
+ *   moment the user turns notifications on would be exactly the wrong first impression.
  */
 export interface NeedsHumanNotifier {
   /** One session event for the chat (= canvas node) it came from. */
@@ -66,9 +68,17 @@ export function createNeedsHumanNotifier(options: NeedsHumanNotifierOptions): Ne
   const flush = (): void => {
     timer = null
     const due = [...pending.values()].filter((entry) => !entry.handled)
-    for (const entry of due) entry.handled = true
     if (due.length === 0) return
-    if (!options.active() || options.attended()) return
+    if (!options.active()) {
+      for (const entry of due) entry.handled = true
+      return
+    }
+    if (options.attended()) {
+      timer = setTimer(flush, foldMs)
+      ;(timer as { unref?: () => void } | null)?.unref?.()
+      return
+    }
+    for (const entry of due) entry.handled = true
     lastSentAt = now()
     try {
       options.deliver(due.map((entry) => entry.condition))

@@ -144,6 +144,14 @@ describe('needs-human payload', () => {
     assert.equal(spread?.tag, 'toucan:h')
     assert.match(spread!.body, /and 2 more$/)
     assert.equal(needsHumanPayload([], labels), null)
+    const questions = needsHumanPayload(
+      [
+        { key: 'question:o1:Q1', kind: 'question', chatId: 'o1' },
+        { key: 'question:o1:Q2', kind: 'question', chatId: 'o1' }
+      ],
+      labels
+    )
+    assert.equal(questions?.url, '/chats/o1/questions')
   })
 
   test('the service worker only ever opens a path on its own origin', () => {
@@ -279,11 +287,17 @@ describe('needs-human notifier', () => {
     assert.deepEqual(sent, [['approval:n1:a2']])
   })
 
-  test('an attended desktop is not paged', () => {
-    const { notifier, sent, advance } = harness({ attended: true })
+  test('an attended desktop is not paged, but a wait still pending when the user leaves is', () => {
+    const { notifier, sent, state, advance } = harness({ attended: true })
     notifier.observe('n1', approval('a1'))
+    notifier.observe('n2', approval('a2'))
     advance(60_000)
     assert.deepEqual(sent, [])
+    // Answered at the desk: gone before the user leaves, so never pushed.
+    notifier.observe('n2', { type: 'approval_resolved', approvalId: 'a2' })
+    state.attended = false
+    advance(30_000)
+    assert.deepEqual(sent, [['approval:n1:a1']])
   })
 
   test('an exiting session retires its pending conditions before they are sent', () => {

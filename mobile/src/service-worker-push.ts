@@ -10,6 +10,11 @@ import { parseNeedsHumanPushPayload } from '../../src/shared/needs-human'
  * promises. That is why the page keeps its own copy of `OPEN_NOTIFICATION_MESSAGE`
  * (`push-support.ts`), pinned to this one by a test.
  */
+
+/**
+ * What the worker posts to an open window to send it to a notification's target.
+ * @internal exported for tests
+ */
 export const OPEN_NOTIFICATION_MESSAGE = 'toucan:open-notification'
 
 export interface NotificationDisplay {
@@ -58,7 +63,8 @@ export interface NotificationClickRuntime {
  */
 export async function openNotificationTarget(runtime: NotificationClickRuntime, data: unknown): Promise<void> {
   const url = (data as { url?: unknown } | null)?.url
-  const path = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? url : '/'
+  const path =
+    typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.includes('\\') ? url : '/'
   const target = new URL(path, runtime.location.origin)
   const windows = await runtime.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const open = windows.find((client) => {

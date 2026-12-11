@@ -2,6 +2,7 @@ import type { RemoteAccessSettings, RemoteAccessState, RemoteWorkspaceProjection
 import type { RemoteChatCloseResult } from './remote-close'
 import type { RemoteChatSpawnRequest, RemoteChatSpawnResult } from './remote-spawn'
 import type { HistoryRestoreRequest } from './remote-history'
+import type { PushTestResult } from './remote-push'
 
 /**
  * Remote access, seen from the desktop renderer. Its own module rather than a member of
@@ -43,7 +44,7 @@ export interface RemoteApi {
    * Pushes the test notification to every phone that turned notifications on (#2), bypassing the
    * needs-human policy, and says how many push services accepted it.
    */
-  sendTestNotification(): Promise<{ sent: number; failed: number }>
+  sendTestNotification(): Promise<PushTestResult>
   /** Forgets every phone's notification subscription; the new count arrives as a state change. */
   clearNotifications(): Promise<void>
 }

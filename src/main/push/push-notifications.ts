@@ -8,7 +8,7 @@ import {
   type NeedsHumanPushPayload
 } from '../../shared/needs-human'
 import type { RemoteWorkspaceProjection } from '../../shared/remote-access'
-import type { RemotePushStatus, RemotePushSubscribeRequest } from '../../shared/remote-push'
+import type { PushTestResult, RemotePushStatus, RemotePushSubscribeRequest } from '../../shared/remote-push'
 import type { OrchestrationOpenQuestion } from '../../shared/ticket-session-spawn'
 import { createNeedsHumanNotifier, type NeedsHumanNotifierOptions } from './needs-human-notifier'
 import type { PushStore, StoredPushSubscription } from './push-store'
@@ -37,7 +37,7 @@ export interface PushNotifications {
   /** Forgets every subscription - the pairing they were made under is gone. */
   clear(): void
   /** Sends the test notification to every subscribed phone, bypassing every policy. */
-  sendTest(): Promise<{ sent: number; failed: number }>
+  sendTest(): Promise<PushTestResult>
   observe(chatId: string, event: AgentEvent): void
   /** An orchestration changed; its questions and checkpoint are re-read shortly. */
   orchestrationChanged(): void
@@ -94,7 +94,7 @@ export function createPushNotifications(options: PushNotificationsOptions): Push
 
   const deliver = async (
     payloadFor: (subscription: StoredPushSubscription) => NeedsHumanPushPayload | null
-  ): Promise<{ sent: number; failed: number }> => {
+  ): Promise<PushTestResult> => {
     const subscriptions = options.store.subscriptions()
     const keys = options.store.vapidKeys()
     let sent = 0

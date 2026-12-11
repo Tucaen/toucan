@@ -15,6 +15,12 @@ export const REMOTE_PUSH_UNSUBSCRIBE_ROUTE = '/api/push/unsubscribe'
 /** A subscription is an endpoint URL and two short keys; nothing legitimate comes near this. */
 export const REMOTE_PUSH_BODY_LIMIT = 4096
 
+/** What "Send test notification" reports: how many push services accepted it, and how many not. */
+export interface PushTestResult {
+  sent: number
+  failed: number
+}
+
 /** `GET /api/push`: the key to subscribe with and whether the asking device's endpoint is known. */
 export interface RemotePushStatus {
   /** The host's VAPID public key, base64url, exactly as `PushManager.subscribe` wants it. */
@@ -65,16 +71,24 @@ export function pushEndpointProblem(endpoint: string): string | null {
 
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/
 
-function parseSubscription(value: unknown): RemotePushSubscription | null {
-  if (!value || typeof value !== 'object') return null
+/** Longest endpoint URL accepted; real ones are a few hundred characters. */
+const ENDPOINT_LIMIT = 2048
+
+const NOT_A_SUBSCRIPTION = { problem: 'That was not a push subscription.' }
+
+/** A subscription, or the reason it is not one - the endpoint's own problem when that is what it was. */
+function parseSubscription(value: unknown): RemotePushSubscription | { problem: string } {
+  if (!value || typeof value !== 'object') return NOT_A_SUBSCRIPTION
   const { endpoint, keys } = value as Partial<RemotePushSubscription>
-  if (typeof endpoint !== 'string' || endpoint.length > 2048 || pushEndpointProblem(endpoint)) return null
-  if (!keys || typeof keys !== 'object') return null
+  if (typeof endpoint !== 'string' || endpoint.length > ENDPOINT_LIMIT) return NOT_A_SUBSCRIPTION
+  const problem = pushEndpointProblem(endpoint)
+  if (problem) return { problem }
+  if (!keys || typeof keys !== 'object') return NOT_A_SUBSCRIPTION
   const { p256dh, auth } = keys
   // 65 bytes is 87 base64url characters, 16 bytes is 22; the bounds only keep garbage out, the
   // encryption itself refuses a key of the wrong size.
-  if (typeof p256dh !== 'string' || p256dh.length > 128 || !BASE64URL.test(p256dh)) return null
-  if (typeof auth !== 'string' || auth.length > 64 || !BASE64URL.test(auth)) return null
+  if (typeof p256dh !== 'string' || p256dh.length > 128 || !BASE64URL.test(p256dh)) return NOT_A_SUBSCRIPTION
+  if (typeof auth !== 'string' || auth.length > 64 || !BASE64URL.test(auth)) return NOT_A_SUBSCRIPTION
   return { endpoint, keys: { p256dh, auth } }
 }
 
@@ -86,13 +100,14 @@ function parseJson(body: string): unknown {
   }
 }
 
-export function parseRemotePushSubscribeRequest(body: string): RemotePushSubscribeRequest | null {
+/** A subscribe request, or the reason it was refused, in words the phone can show. */
+export function parseRemotePushSubscribeRequest(body: string): RemotePushSubscribeRequest | { problem: string } {
   const value = parseJson(body)
-  if (!value || typeof value !== 'object') return null
+  if (!value || typeof value !== 'object') return NOT_A_SUBSCRIPTION
   const request = value as { subscription?: unknown; hostId?: unknown }
   const subscription = parseSubscription(request.subscription)
-  if (!subscription) return null
-  if (request.hostId !== undefined && !isNeedsHumanHostId(request.hostId)) return null
+  if ('problem' in subscription) return subscription
+  if (request.hostId !== undefined && !isNeedsHumanHostId(request.hostId)) return NOT_A_SUBSCRIPTION
   return { subscription, ...(request.hostId === undefined ? {} : { hostId: request.hostId }) }
 }
 
@@ -101,5 +116,5 @@ export function parseRemotePushUnsubscribeRequest(body: string): { endpoint: str
   const value = parseJson(body)
   if (!value || typeof value !== 'object') return null
   const { endpoint } = value as { endpoint?: unknown }
-  return typeof endpoint === 'string' && endpoint.length > 0 && endpoint.length <= 2048 ? { endpoint } : null
+  return typeof endpoint === 'string' && endpoint.length > 0 && endpoint.length <= ENDPOINT_LIMIT ? { endpoint } : null
 }

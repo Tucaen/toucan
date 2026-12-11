@@ -73,12 +73,6 @@ export function sameServerKey(existing: ArrayBuffer | null | undefined, publicKe
 }
 
 /**
- * A notification's link names its host (`?host=`) because the phone's routes deliberately do not.
- * Applied once, before the app renders: the named host is selected if it is still paired, and the
- * parameter is dropped either way, so a reload or a shared screenshot of the address bar does not
- * keep switching hosts.
- */
-/**
  * The query parameter a notification link names its host by - `NEEDS_HUMAN_HOST_PARAM` in
  * `src/shared/needs-human.ts`, copied rather than imported so the page and the worker share no
  * module (see `service-worker-push.ts`); a test pins the two together.
@@ -86,6 +80,12 @@ export function sameServerKey(existing: ArrayBuffer | null | undefined, publicKe
  */
 export const NOTIFICATION_HOST_PARAM = 'host'
 
+/**
+ * A notification's link names its host (`?host=`) because the phone's routes deliberately do not.
+ * Applied once, before the app renders: the named host is selected if it is still paired, and the
+ * parameter is dropped either way, so a reload or a shared screenshot of the address bar does not
+ * keep switching hosts.
+ */
 export function notificationLinkSelection(
   search: string,
   directory: HostDirectory
@@ -101,6 +101,7 @@ export function notificationLinkSelection(
 /**
  * The message the push worker posts to an open app window to bring it to a notification's target.
  * A copy of the worker's own constant, for the reason given at `NOTIFICATION_HOST_PARAM`.
+ * @internal exported for tests
  */
 export const OPEN_NOTIFICATION_MESSAGE = 'toucan:open-notification'
 

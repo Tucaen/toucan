@@ -96,7 +96,6 @@ import type { VoiceTranscriber } from '../voice-transcription'
 import {
   parseRemotePushSubscribeRequest,
   parseRemotePushUnsubscribeRequest,
-  pushEndpointProblem,
   REMOTE_PUSH_BODY_LIMIT
 } from '../../shared/remote-push'
 import type { PushNotifications } from '../push/push-notifications'
@@ -851,16 +850,8 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       return
     }
     const parsed = parseRemotePushSubscribeRequest(body)
-    if (!parsed) {
-      // Name the endpoint problem when that is what it was: it is the one a reader can act on.
-      let endpoint: unknown
-      try {
-        endpoint = (JSON.parse(body) as { subscription?: { endpoint?: unknown } }).subscription?.endpoint
-      } catch {
-        endpoint = undefined
-      }
-      const problem = typeof endpoint === 'string' ? pushEndpointProblem(endpoint) : null
-      sendJson(request, response, 400, { error: problem ?? 'That was not a push subscription.' })
+    if ('problem' in parsed) {
+      sendJson(request, response, 400, { error: parsed.problem })
       return
     }
     notifications.subscribe(parsed)

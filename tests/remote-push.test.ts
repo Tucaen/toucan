@@ -87,14 +87,14 @@ describe('push endpoint allow-list', () => {
       subscription,
       hostId: 'h-1'
     })
-    assert.equal(parseRemotePushSubscribeRequest(JSON.stringify({ subscription, hostId: '../x' })), null)
-    assert.equal(
+    assert.ok('problem' in parseRemotePushSubscribeRequest(JSON.stringify({ subscription, hostId: '../x' })))
+    assert.deepEqual(
       parseRemotePushSubscribeRequest(
         JSON.stringify({ subscription: { ...subscription, endpoint: 'https://x.example/' } })
       ),
-      null
+      { problem: 'This browser uses a push service Toucan does not send to.' }
     )
-    assert.equal(parseRemotePushSubscribeRequest('{'), null)
+    assert.deepEqual(parseRemotePushSubscribeRequest('{'), { problem: 'That was not a push subscription.' })
   })
 })
 
@@ -102,6 +102,10 @@ describe('push store', () => {
   test('creates nothing until first use, then seals the private key', () => {
     const path = join(temporaryDirectory(), 'push.json')
     const store = createPushStore({ path, vault: reversingVault })
+    // Counting phones - what the remote state does on every publish - mints and writes nothing.
+    assert.deepEqual(store.subscriptions(), [])
+    store.clear()
+    assert.equal(store.unsubscribe('https://fcm.googleapis.com/x'), false)
     assert.throws(() => readFileSync(path))
     const keys = store.vapidKeys()
     const file = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
