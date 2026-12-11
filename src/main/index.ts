@@ -1297,7 +1297,7 @@ void app.whenReady().then(async () => {
       }
     })
   })
-  registerRemoteIpc(ipcMain, remote, canvasRequests)
+  registerRemoteIpc(ipcMain, remote, canvasRequests, pushNotifications)
   registerAppUpdateIpc(ipcMain, appUpdater, () => quitGuard.confirm('update'))
   const guardWindowClose = (window: BrowserWindow): void => {
     window.on('close', (event) => {

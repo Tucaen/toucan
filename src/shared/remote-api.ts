@@ -39,4 +39,11 @@ export interface RemoteApi {
    */
   onCloseChat(callback: (requestId: string, chatId: string) => void): () => void
   completeClose(requestId: string, result: RemoteChatCloseResult): void
+  /**
+   * Pushes the test notification to every phone that turned notifications on (#2), bypassing the
+   * needs-human policy, and says how many push services accepted it.
+   */
+  sendTestNotification(): Promise<{ sent: number; failed: number }>
+  /** Forgets every phone's notification subscription; the new count arrives as a state change. */
+  clearNotifications(): Promise<void>
 }

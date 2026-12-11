@@ -106,7 +106,11 @@ export const REMOTE_CHANNELS = {
   markChatRead: 'remote:mark-chat-read',
   /** Main asks the renderer to close a chat node on this; the renderer answers on `closeChatResult`. */
   closeChat: 'remote:close-chat',
-  closeChatResult: 'remote:close-chat-result'
+  closeChatResult: 'remote:close-chat-result',
+  /** The settings dialog's "Send test notification" (#2); answers with how many phones it reached. */
+  sendTestNotification: 'remote:send-test-notification',
+  /** Turns phone notifications off for every subscribed phone. */
+  clearNotifications: 'remote:clear-notifications'
 } as const
 
 export const ORCHESTRATOR_CHANNELS = {

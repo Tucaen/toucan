@@ -8,6 +8,7 @@ import { isRemoteChatCloseResult } from '../../shared/remote-close'
 import type { RemoteChatSpawnResult } from '../../shared/remote-spawn'
 import { type RemoteCanvasRequests } from './canvas-requests'
 import type { RemoteAccessServer } from './remote-server'
+import type { PushNotifications } from '../push/push-notifications'
 import { REMOTE_CHANNELS } from '../../shared/ipc-channels'
 
 /**
@@ -22,9 +23,12 @@ import { REMOTE_CHANNELS } from '../../shared/ipc-channels'
 export function registerRemoteIpc(
   ipc: IpcMain,
   server: RemoteAccessServer,
-  canvasRequests: RemoteCanvasRequests
+  canvasRequests: RemoteCanvasRequests,
+  push?: Pick<PushNotifications, 'sendTest' | 'clear'>
 ): void {
   ipc.handle(REMOTE_CHANNELS.state, () => server.state())
+  ipc.handle(REMOTE_CHANNELS.sendTestNotification, () => push?.sendTest() ?? { sent: 0, failed: 0 })
+  ipc.handle(REMOTE_CHANNELS.clearNotifications, () => push?.clear())
   ipc.handle(REMOTE_CHANNELS.applySettings, (_event, settings: unknown) =>
     isRemoteAccessSettings(settings) ? server.applySettings(settings) : server.state()
   )

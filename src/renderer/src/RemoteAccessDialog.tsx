@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Copy, RefreshCw } from 'lucide-react'
+import { BellRing, Copy, RefreshCw } from 'lucide-react'
 import { ModalDialog } from './ModalDialog'
 import {
   remoteAccessPortProblem,
@@ -26,6 +26,8 @@ export function RemoteAccessDialog({
   onApply,
   onRegenerate,
   onCopyToken,
+  onSendTestNotification,
+  onClearNotifications,
   onClose
 }: {
   state: RemoteAccessState | null
@@ -33,6 +35,8 @@ export function RemoteAccessDialog({
   onApply(settings: RemoteAccessSettings): void
   onRegenerate(): void
   onCopyToken(token: string): void
+  onSendTestNotification(): Promise<{ sent: number; failed: number }>
+  onClearNotifications(): void
   onClose(): void
 }): JSX.Element {
   // `bindHost` is a required key holding `undefined` for "every interface", rather than an absent
@@ -174,6 +178,14 @@ export function RemoteAccessDialog({
               A device on your tailnet is reachable, not trusted: this token is what authorizes it. Generating a new one
               locks out every phone holding the old one.
             </p>
+            {state?.pushDevices !== undefined && (
+              <PhoneNotifications
+                devices={state.pushDevices}
+                busy={busy}
+                onSendTest={onSendTestNotification}
+                onClear={onClearNotifications}
+              />
+            )}
           </>
         )}
 
@@ -187,5 +199,63 @@ export function RemoteAccessDialog({
         </div>
       </form>
     </ModalDialog>
+  )
+}
+
+/**
+ * Phone notifications (#2), as far as the desktop is concerned: how many phones turned them on, a
+ * way to check one actually arrives, and a way to turn them all off. Turning them *on* happens on
+ * the phone, because only the phone's browser can ask its user for permission.
+ */
+function PhoneNotifications({
+  devices,
+  busy,
+  onSendTest,
+  onClear
+}: {
+  devices: number
+  busy: boolean
+  onSendTest(): Promise<{ sent: number; failed: number }>
+  onClear(): void
+}): JSX.Element {
+  const [testing, setTesting] = useState(false)
+  const [outcome, setOutcome] = useState<string | null>(null)
+
+  const sendTest = (): void => {
+    setTesting(true)
+    setOutcome(null)
+    void onSendTest()
+      .then(({ sent, failed }) =>
+        setOutcome(
+          failed === 0
+            ? `Sent to ${sent} ${sent === 1 ? 'phone' : 'phones'}.`
+            : `Sent to ${sent}, could not reach ${failed} ${failed === 1 ? 'phone' : 'phones'}.`
+        )
+      )
+      .catch(() => setOutcome('Could not send the test notification.'))
+      .finally(() => setTesting(false))
+  }
+
+  return (
+    <div className="remote-dialog-notifications">
+      <span className="eyebrow-label">Phone notifications</span>
+      <p>
+        {devices === 0
+          ? 'No phone gets notifications yet. Turn them on in the companion on your phone; that needs the HTTPS address tailscale serve gives it, and on an iPhone the companion added to the Home Screen.'
+          : `${devices} ${devices === 1 ? 'phone is' : 'phones are'} told when Toucan needs you: a permission, a question, a sign-in or an orchestrator waiting on you. Only the kind and the chat name are sent, through the phone's push service.`}
+      </p>
+      {devices > 0 && (
+        <div className="remote-dialog-notification-actions">
+          <button type="button" disabled={busy || testing} onClick={sendTest}>
+            <BellRing aria-hidden="true" />
+            {testing ? 'Sending…' : 'Send test notification'}
+          </button>
+          <button type="button" disabled={busy || testing} onClick={onClear}>
+            Turn off for all phones
+          </button>
+        </div>
+      )}
+      {outcome && <p role="status">{outcome}</p>}
+    </div>
   )
 }

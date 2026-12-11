@@ -204,7 +204,9 @@ const remoteApi: RemoteApi = {
   onMarkChatRead: (callback) => subscribe(REMOTE_CHANNELS.markChatRead, (chatId: string) => callback(chatId)),
   onCloseChat: (callback) =>
     subscribe(REMOTE_CHANNELS.closeChat, (requestId: string, chatId: string) => callback(requestId, chatId)),
-  completeClose: (requestId, result) => ipcRenderer.send(REMOTE_CHANNELS.closeChatResult, requestId, result)
+  completeClose: (requestId, result) => ipcRenderer.send(REMOTE_CHANNELS.closeChatResult, requestId, result),
+  sendTestNotification: () => ipcRenderer.invoke(REMOTE_CHANNELS.sendTestNotification),
+  clearNotifications: () => ipcRenderer.invoke(REMOTE_CHANNELS.clearNotifications)
 }
 
 contextBridge.exposeInMainWorld('remoteApi', remoteApi)

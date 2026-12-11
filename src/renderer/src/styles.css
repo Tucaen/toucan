@@ -6292,6 +6292,28 @@ button.worktree-agent-unread:focus-visible {
   height: 13px;
 }
 
+.remote-dialog-notifications {
+  display: grid;
+  gap: 6px;
+}
+
+.remote-dialog-notification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-dialog-notification-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-dialog-notification-actions button svg {
+  width: 13px;
+  height: 13px;
+}
+
 /* Ticket board: a docked panel that takes real layout width beside the canvas, never an overlay;
    `[hidden]` keeps a closed board mounted at zero width. */
 .ticket-board-panel {
