@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
@@ -154,6 +155,27 @@ async function waitUntil(condition: () => boolean, ms = 10_000): Promise<boolean
   return condition()
 }
 
+const hasExited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null
+
+/**
+ * Ends `children`, waits until each has really exited, then removes `folders`. `kill()` only asks
+ * the OS to end a process, and on Windows a folder cannot be removed while any process still has
+ * it as its working directory, so removing straight after the kill fails with EPERM. Only the
+ * asynchronous `rm` retries that error (the synchronous `rmSync` throws it at once), for the
+ * moment Windows needs to release the handle after the process is gone.
+ */
+async function endAndRemove(children: ChildProcess[], folders: string[]): Promise<void> {
+  await Promise.all(
+    children.map(async (child) => {
+      if (hasExited(child)) return
+      const exited = new Promise((done) => child.once('exit', done))
+      child.kill()
+      await Promise.race([exited, new Promise((wait) => setTimeout(wait, 10_000))])
+    })
+  )
+  for (const folder of folders) await rm(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+}
+
 test('killing a session tree takes the grandchildren a parent kill alone would leave behind', async () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'toucan-tree-')))
   const parent = sleeper(folder, { cwd: folder })
@@ -165,8 +187,7 @@ test('killing a session tree takes the grandchildren a parent kill alone would l
     assert.ok(await waitUntil(() => parent.exitCode !== null || parent.signalCode !== null))
   } finally {
     if (alive(grandchild)) process.kill(grandchild)
-    parent.kill()
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await endAndRemove([parent], [folder])
   }
 }, 30_000)
 
@@ -185,8 +206,7 @@ test('a teardown ends every tree before returning, even beside a root that has a
     assert.ok(await waitUntil(() => grandchildren.every((pid) => !alive(pid)), 2_000), 'a grandchild outlived teardown')
   } finally {
     for (const pid of grandchildren) if (alive(pid)) process.kill(pid)
-    for (const parent of parents) parent.kill()
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await endAndRemove(parents, [folder])
   }
 }, 30_000)
 
@@ -208,9 +228,7 @@ test('releasing a folder ends an orphan working inside it and spares a process w
     assert.ok(alive(bystander.pid!), 'a process outside the folder was killed')
   } finally {
     if (alive(orphan)) process.kill(orphan)
-    bystander.kill()
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-    rmSync(elsewhere, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await endAndRemove([parent, bystander], [folder, elsewhere])
   }
 }, 120_000)
 
@@ -277,8 +295,7 @@ test("ending a session's own processes takes its orphans and spares every proces
     for (const bystander of bystanders) assert.ok(alive(bystander.pid!), `${bystander.pid} was ended without proof`)
   } finally {
     if (alive(orphan)) process.kill(orphan)
-    for (const bystander of bystanders) bystander.kill()
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await endAndRemove([adapter, ...bystanders], [folder])
   }
 }, 120_000)
 
@@ -298,6 +315,6 @@ test("stops that come together share one sweep, which ends every one of their se
     assert.ok(await waitUntil(() => orphans.every((pid) => !alive(pid))), 'an orphan outlived its session')
   } finally {
     for (const pid of orphans) if (alive(pid)) process.kill(pid)
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    await endAndRemove(adapters, [folder])
   }
 }, 120_000)
