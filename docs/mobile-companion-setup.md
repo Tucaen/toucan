@@ -125,6 +125,38 @@ fix is to run `tailscale serve` on the other host too. (Opening that host's own 
 directly also works, but it is a separate origin with its own saved host list, so you would be
 leaving the installed app.)
 
+## Get notified when Toucan needs you
+
+The chat list has a **Notifications** card per host. Tap **Turn on** and allow notifications when
+the browser asks; from then on that PC tells this phone whenever something is waiting on you:
+
+- an agent asking permission for a tool call,
+- an agent asking a structured question,
+- a chat that needs you to sign in to its provider,
+- a question an orchestrator pinned for you (not an answer it pinned),
+- an orchestrator stopped at its spawn budget, waiting for **Continue (+20)**.
+
+A finished or failed turn does not notify. Each waiting condition notifies once; several that come
+up together arrive as one notification, and nothing is sent while you are actively using the
+desktop. Tapping a notification opens the chat (or the orchestrator's pinned questions) on the
+host it came from.
+
+What it needs:
+
+- The HTTPS address from step 3. Over plain HTTP the card says so instead of offering the switch.
+- On an iPhone, the app added to the Home Screen first (iOS 16.4 or later); Safari offers
+  notifications only to installed web apps.
+- The PC's remote server running: a host that is not listening sends nothing.
+
+Each PC is turned on separately, because each one signs its notifications with its own key. On the
+PC, **Remote access** shows how many phones get notifications, sends a test notification, and can
+turn them off for every phone. Regenerating the pairing token turns them off as well.
+
+What leaves the PC: a notification travels through your phone browser's own push service (Google
+for Chrome and most Android browsers, Apple, Mozilla or Microsoft), encrypted end to end so the
+push service cannot read it. It carries only the kind of wait and the project and chat names - no
+question text, no command, no file path.
+
 ## Sign in to a provider from the phone
 
 Open a chat marked **Needs sign-in**. Its provider sign-in panel offers only methods the running
@@ -202,4 +234,7 @@ Consequences to keep in mind:
 | A host asks to pair again | Its token was regenerated, or Toucan was reinstalled on that PC. |
 | The microphone button is greyed out and mentions HTTPS | The page is on plain HTTP. Run `tailscale serve` and open the `https://` URL. |
 | Dictation says the desktop has no prepared speech model | The phone's browser has no recognizer of its own, so the desktop transcribes; press that PC's microphone button once and let the first-use download finish (1.6 GB, engine plus checkpoint, into userData). |
+| The Notifications card says notifications need HTTPS | The page is on plain HTTP. Run `tailscale serve` and open the `https://` URL. |
+| No Notifications card on an iPhone | Add the app to the Home Screen and open it from there (iOS 16.4 or later). |
+| Notifications stopped arriving | The token was regenerated, the browser's notification permission was revoked, or the PC's server is off. Turn them on again from the card. |
 | The host list is empty after reinstalling the app | Saved hosts live in browser storage for that origin; installing from a different origin starts a fresh list. |
