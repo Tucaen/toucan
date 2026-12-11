@@ -107,6 +107,7 @@ import { useScheduledMessages } from './use-scheduled-messages'
 import ChatSessionControls from './ChatSessionControls'
 import StructuredDecisionPanel from './StructuredDecisionPanel'
 import { useConversationReporting } from './use-conversation-reporting'
+import { useOrchestrationWaiting } from './useOrchestrationWaiting'
 import SessionKindIcon from './SessionKindIcon'
 import type { QueuedPrompt } from './prompt-outbox'
 import {
@@ -1227,7 +1228,13 @@ export default function ChatNode({ id, data, selected, width }: NodeProps<Termin
   // Everything this node reports upward - attention records, sidebar status, the stall verdict,
   // the generated title, persisted outcomes, ticket activity - lives in the reporting hook; the
   // rules themselves are pure functions in conversation-reporting.ts.
+  const orchestrationWaiting = useOrchestrationWaiting(
+    data.role === ORCHESTRATOR_ROLE && data.conversationId
+      ? { provider, conversationId: data.conversationId, nodeId: id }
+      : undefined
+  )
   const reporting = useConversationReporting({
+    orchestrationWaiting,
     id,
     label: data.label,
     selected: selected ?? false,

@@ -38,12 +38,16 @@ export function sidebarStatus(
   awaitingApproval: boolean,
   unreadKind: AttentionKind | undefined,
   stalled: boolean,
-  backgroundTasks = 0
+  backgroundTasks = 0,
+  orchestrationWaiting = false
 ): TerminalNodeStatus {
   if (status === 'exited') return 'exited'
   if (status === 'auth_required' || awaitingApproval) return 'attention'
   if (status === 'starting') return 'starting'
   if (status === 'working') return stalled ? 'stalled' : 'working'
+  // An orchestrator parked on pinned questions or the spawn checkpoint waits on the human exactly
+  // like a session with a pending prompt, even though its own turn is over.
+  if (orchestrationWaiting) return 'attention'
   // A dormant node has no live approval or auth state left, so the record is the only thing that
   // still knows the session was blocked - reading it back as a mere 'result' would understate it.
   if (unreadKind === 'approval' || unreadKind === 'auth' || unreadKind === 'failure') return 'attention'

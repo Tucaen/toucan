@@ -125,6 +125,19 @@ export interface OrchestrationControlState {
   openQuestions?: OrchestrationOpenQuestion[]
 }
 
+/**
+ * How many things the orchestration is waiting on the human for: open pinned questions
+ * (`kind: 'answer'` entries are informational and never count) plus the spawn checkpoint's
+ * Continue. Zero means the orchestrator's state is whatever its session says.
+ */
+export function orchestrationWaitingCount(
+  state: Pick<OrchestrationControlState, 'openQuestions' | 'spawnCheckpoint' | 'status'> | null | undefined
+): number {
+  if (!state || state.status === 'stopped') return 0
+  const questions = (state.openQuestions ?? []).filter((question) => question.kind !== 'answer').length
+  return questions + (state.spawnCheckpoint ? 1 : 0)
+}
+
 /** An open pinned question as the orchestrator node and the phone render it. */
 export type OrchestrationOpenQuestion = Pick<
   OrchestrationQuestion,

@@ -48,6 +48,8 @@ export interface ConversationReportingOptions {
   titleSource?: ConversationTitleSource
   /** An orchestrator is titled from its human task only, never from Toucan's wake prompts. */
   orchestrator?: boolean
+  /** Open pinned questions (plus the spawn checkpoint) an orchestrator waits on the human for. */
+  orchestrationWaiting?: number
   /** Outcomes already persisted with the node, so replay does not re-report them. */
   persistedOutcomes?: readonly AgentTurnOutcome[]
   conversation: Pick<
@@ -214,7 +216,14 @@ export function useConversationReporting(options: ConversationReportingOptions):
   // reading it back out of the workspace would be this node's own report arriving a render late.
   const nodeStatus: TerminalNodeStatus = options.dormant
     ? 'dormant'
-    : sidebarStatus(status, waiting, options.unreadKind, stalled, options.conversation.backgroundTasks)
+    : sidebarStatus(
+        status,
+        waiting,
+        options.unreadKind,
+        stalled,
+        options.conversation.backgroundTasks,
+        (options.orchestrationWaiting ?? 0) > 0
+      )
   useEffect(() => {
     if (options.dormant) return
     onStatusChange(id, nodeStatus)

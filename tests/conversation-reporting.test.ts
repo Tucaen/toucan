@@ -19,6 +19,7 @@ import {
 } from '../src/renderer/src/conversation-reporting'
 import type { AgentChatMessage } from '../src/shared/agent-transcript'
 import { toucanPrompt } from '../src/shared/toucan-prompt'
+import { orchestrationWaitingCount } from '../src/shared/ticket-session-spawn'
 
 const identity: ReportingIdentity = { nodeId: 'node-1', label: 'Fix the tests', sourceId: 'conv-1' }
 
@@ -32,6 +33,65 @@ function raiseSignal(action: AttentionAction | null | undefined): Omit<Attention
 function message(overrides: Partial<AgentChatMessage> & Pick<AgentChatMessage, 'id' | 'role'>): AgentChatMessage {
   return { text: 'hello', ...overrides }
 }
+
+describe('sidebarStatus with an orchestration waiting on the human', () => {
+  it('reads an idle orchestrator as attention, and returns to idle once nothing waits', () => {
+    assert.equal(sidebarStatus('ready', false, undefined, false, 0, true), 'attention')
+    assert.equal(sidebarStatus('ready', false, undefined, false, 0, false), 'idle')
+  })
+
+  it('outranks background and unread results but not a busy, starting or exited session', () => {
+    assert.equal(sidebarStatus('ready', false, undefined, false, 2, true), 'attention')
+    assert.equal(sidebarStatus('ready', false, 'result', false, 0, true), 'attention')
+    assert.equal(sidebarStatus('working', false, undefined, false, 0, true), 'working')
+    assert.equal(sidebarStatus('starting', false, undefined, false, 0, true), 'starting')
+    assert.equal(sidebarStatus('exited', false, undefined, false, 0, true), 'exited')
+  })
+})
+
+describe('orchestrationWaitingCount', () => {
+  const question = (id: string, kind?: 'question' | 'answer') => ({
+    id,
+    markdown: id,
+    createdAt: 0,
+    ...(kind ? { kind } : {})
+  })
+
+  it('counts open questions, including legacy ones without a kind', () => {
+    assert.equal(
+      orchestrationWaitingCount({
+        status: 'running',
+        openQuestions: [question('Q1'), question('Q2', 'question')]
+      }),
+      2
+    )
+  })
+
+  it('ignores pinned answers', () => {
+    assert.equal(orchestrationWaitingCount({ status: 'running', openQuestions: [question('A1', 'answer')] }), 0)
+  })
+
+  it('counts the spawn checkpoint as one wait', () => {
+    assert.equal(
+      orchestrationWaitingCount({ status: 'running', spawnCheckpoint: { used: 20, budget: 20 }, openQuestions: [] }),
+      1
+    )
+    assert.equal(
+      orchestrationWaitingCount({
+        status: 'running',
+        spawnCheckpoint: { used: 20, budget: 20 },
+        openQuestions: [question('Q1'), question('A1', 'answer')]
+      }),
+      2
+    )
+  })
+
+  it('is zero with nothing open, no state, or a stopped orchestration', () => {
+    assert.equal(orchestrationWaitingCount({ status: 'running', openQuestions: [] }), 0)
+    assert.equal(orchestrationWaitingCount(null), 0)
+    assert.equal(orchestrationWaitingCount({ status: 'stopped', openQuestions: [question('Q1')] }), 0)
+  })
+})
 
 describe('sidebarStatus', () => {
   it('maps live states directly', () => {
