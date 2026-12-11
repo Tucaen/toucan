@@ -1,5 +1,6 @@
 import { normalize, sep } from 'node:path'
 import { REMOTE_FILE_ROUTE } from '../../shared/remote-file'
+import { REMOTE_PUSH_ROUTE, REMOTE_PUSH_SUBSCRIBE_ROUTE, REMOTE_PUSH_UNSUBSCRIBE_ROUTE } from '../../shared/remote-push'
 
 /**
  * What a remote request is, decided before anything touches the filesystem or the workspace.
@@ -52,6 +53,13 @@ export type RemoteRoute =
    * Empty when the parameter is missing; the handler refuses that like any other unusable path.
    */
   | { kind: 'file'; path: string }
+  /**
+   * Phone notifications (#2): the host's VAPID key and whether the device's endpoint (in the
+   * `endpoint` query parameter, empty when absent) is subscribed here. See `remote-push.ts`.
+   */
+  | { kind: 'push-status'; endpoint: string }
+  | { kind: 'push-subscribe' }
+  | { kind: 'push-unsubscribe' }
   | { kind: 'client'; pathname: string }
   /**
    * A CORS preflight. Never authorized, and it cannot be: a browser sends the preflight *without*
@@ -142,6 +150,16 @@ export function resolveRemoteRoute(method: string | undefined, target: string | 
     if (method !== 'GET' && method !== 'HEAD') return { kind: 'method-not-allowed', allow: 'GET, HEAD' }
     return { kind: 'file', path: requestSearchParam(target, 'path') }
   }
+  if (pathname === REMOTE_PUSH_ROUTE) {
+    if (method !== 'GET' && method !== 'HEAD') return { kind: 'method-not-allowed', allow: 'GET, HEAD' }
+    return { kind: 'push-status', endpoint: requestSearchParam(target, 'endpoint') }
+  }
+  if (pathname === REMOTE_PUSH_SUBSCRIBE_ROUTE) {
+    return method === 'POST' ? { kind: 'push-subscribe' } : { kind: 'method-not-allowed', allow: 'POST' }
+  }
+  if (pathname === REMOTE_PUSH_UNSUBSCRIBE_ROUTE) {
+    return method === 'POST' ? { kind: 'push-unsubscribe' } : { kind: 'method-not-allowed', allow: 'POST' }
+  }
   if (pathname.startsWith('/api/')) return { kind: 'not-found' }
   if (method !== 'GET' && method !== 'HEAD') return { kind: 'method-not-allowed', allow: 'GET, HEAD' }
   return { kind: 'client', pathname }
@@ -165,7 +183,10 @@ export function routeRequiresPairing(route: RemoteRoute): boolean {
     route.kind === 'models' ||
     route.kind === 'usage' ||
     route.kind === 'transcribe' ||
-    route.kind === 'file'
+    route.kind === 'file' ||
+    route.kind === 'push-status' ||
+    route.kind === 'push-subscribe' ||
+    route.kind === 'push-unsubscribe'
   )
 }
 

@@ -125,6 +125,11 @@ export interface RemoteAccessState {
   tokenUpdatedAt: number
   /** Best-effort addresses this host can be reached at, for the pairing instructions. */
   addresses: RemoteAccessAddress[]
+  /**
+   * How many paired phones turned on notifications (#2). Absent on a host that cannot push at all,
+   * which the dialog reads as "nothing to show" rather than as zero phones.
+   */
+  pushDevices?: number
 }
 
 export interface RemoteAccessAddress {

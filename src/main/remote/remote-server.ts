@@ -93,6 +93,13 @@ import {
 import type { RemoteAccessStore } from './remote-access-store'
 import type { RemoteFileRead } from './remote-file-reader'
 import type { VoiceTranscriber } from '../voice-transcription'
+import {
+  parseRemotePushSubscribeRequest,
+  parseRemotePushUnsubscribeRequest,
+  pushEndpointProblem,
+  REMOTE_PUSH_BODY_LIMIT
+} from '../../shared/remote-push'
+import type { PushNotifications } from '../push/push-notifications'
 
 /**
  * Toucan's only network surface: an HTTP listener the phone talks to, off unless the user turned
@@ -124,6 +131,13 @@ export interface RemoteAccessServer {
   regenerateToken(): Promise<RemoteAccessState>
   /** The desktop's latest canvas projection. Replaces the previous one wholesale. */
   publishWorkspace(projection: RemoteWorkspaceProjection): void
+  /** The projection last published, as the phone is served it (orchestration state not folded in). */
+  workspace(): RemoteWorkspaceProjection
+  /**
+   * The orchestration seam this host reads for phones, so a main-side reader of the same state
+   * (phone notifications) asks exactly what the phone routes ask rather than a second copy.
+   */
+  readonly orchestration?: RemoteOrchestration
   onChange(listener: (state: RemoteAccessState) => void): () => void
   shutdown(): Promise<void>
 }
@@ -205,6 +219,11 @@ export interface RemoteAccessServerOptions {
    * only gates the token and writes the verdict. Absent, the route says the host serves no files.
    */
   files?: (path: string) => Promise<RemoteFileRead>
+  /**
+   * Phone notifications (#2): the VAPID key and the subscriptions behind `/api/push*`. Absent, those
+   * routes say the host does not send notifications and the dialog shows nothing about them.
+   */
+  push?: RemotePush
   addresses?: () => RemoteAccessAddress[]
   now?: () => number
   /**
@@ -245,6 +264,12 @@ export interface RemoteAppUpdate {
   restartWarning(): Promise<RemoteRestartWarning | null>
   restart(): void
 }
+
+/** What the remote surface needs of phone notifications; the policy behind them is not its business. */
+export type RemotePush = Pick<
+  PushNotifications,
+  'status' | 'subscribe' | 'unsubscribe' | 'devices' | 'clear' | 'onDevicesChanged'
+>
 
 /** Performs one spawn and reports its verdict. Never rejects; a failure is `{ ok: false }`. */
 export type RemoteChatSpawn = (request: RemoteChatSpawnRequest) => Promise<RemoteChatSpawnResult>
@@ -332,6 +357,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       tokenUpdatedAt: record.tokenUpdatedAt,
       listening: server !== null,
       addresses: readAddresses(),
+      ...(options.push ? { pushDevices: options.push.devices() } : {}),
       ...(boundPort === undefined ? {} : { boundPort }),
       ...(error === undefined ? {} : { error })
     }
@@ -342,6 +368,11 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     for (const listener of listeners) listener(next)
     return next
   }
+  // A phone turning notifications on or off, or a push service dropping one, changes what the
+  // settings dialog shows.
+  const stopPushDevices = options.push?.onDevicesChanged(() => {
+    publishState()
+  })
 
   const authorized = (headers: IncomingMessage['headers']): boolean =>
     pairingTokenMatches(options.store.read().token, presentedPairingToken(headers))
@@ -782,6 +813,60 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     }
   }
 
+  /**
+   * `GET /api/push`, `POST /api/push/subscribe` and `/unsubscribe`. A subscription only ever names a
+   * push service on the allow-list (`pushEndpointProblem`), so a token holder cannot point the host's
+   * outbound requests anywhere else.
+   */
+  const push = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+    route: Extract<
+      ReturnType<typeof resolveRemoteRoute>,
+      { kind: 'push-status' | 'push-subscribe' | 'push-unsubscribe' }
+    >
+  ): Promise<void> => {
+    const notifications = options.push
+    if (!notifications) {
+      sendJson(request, response, 503, { error: 'This host does not send notifications.' })
+      return
+    }
+    if (route.kind === 'push-status') {
+      sendJson(request, response, 200, notifications.status(route.endpoint || undefined))
+      return
+    }
+    const body = await readBoundedBody(request, REMOTE_PUSH_BODY_LIMIT)
+    if (body === null) {
+      sendJson(request, response, 413, { error: 'That request was too large to read.' })
+      return
+    }
+    if (route.kind === 'push-unsubscribe') {
+      const parsed = parseRemotePushUnsubscribeRequest(body)
+      if (!parsed) {
+        sendJson(request, response, 400, { error: 'That was not an unsubscribe request.' })
+        return
+      }
+      notifications.unsubscribe(parsed.endpoint)
+      send(request, response, 204, null)
+      return
+    }
+    const parsed = parseRemotePushSubscribeRequest(body)
+    if (!parsed) {
+      // Name the endpoint problem when that is what it was: it is the one a reader can act on.
+      let endpoint: unknown
+      try {
+        endpoint = (JSON.parse(body) as { subscription?: { endpoint?: unknown } }).subscription?.endpoint
+      } catch {
+        endpoint = undefined
+      }
+      const problem = typeof endpoint === 'string' ? pushEndpointProblem(endpoint) : null
+      sendJson(request, response, 400, { error: problem ?? 'That was not a push subscription.' })
+      return
+    }
+    notifications.subscribe(parsed)
+    sendJson(request, response, 200, notifications.status(parsed.subscription.endpoint))
+  }
+
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const route = resolveRemoteRoute(request.method, request.url)
     if (routeRequiresPairing(route) && !authorized(request.headers)) {
@@ -852,6 +937,11 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
         return
       case 'file':
         await sendFile(request, response, route.path)
+        return
+      case 'push-status':
+      case 'push-subscribe':
+      case 'push-unsubscribe':
+        await push(request, response, route)
         return
       case 'preflight':
         // The CORS headers themselves are added by `send`; what is left to say here is that the
@@ -1317,6 +1407,9 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       // reading a session its holder is no longer allowed to see.
       options.store.regenerateToken()
       closeChatSockets(CLOSE_UNAUTHORIZED, 'token regenerated')
+      // A subscription was registered by a paired phone; with the pairing gone, so is the right to
+      // be notified - a phone that re-pairs turns notifications on again.
+      options.push?.clear()
       return Promise.resolve(publishState())
     },
     publishWorkspace(projection): void {
@@ -1324,6 +1417,8 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       // timestamp that travelled through the renderer.
       snapshot = { ...projection, updatedAt: now() }
     },
+    workspace: () => snapshot,
+    ...(options.orchestration ? { orchestration: options.orchestration } : {}),
     onChange(listener): () => void {
       listeners.add(listener)
       return () => {
@@ -1332,6 +1427,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     },
     async shutdown(): Promise<void> {
       listeners.clear()
+      stopPushDevices?.()
       await stop()
     }
   }

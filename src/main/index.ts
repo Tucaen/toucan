@@ -112,6 +112,8 @@ import { createSafeStorageVault } from './remote/token-vault'
 import { forwardRemoteStateChanges, registerRemoteIpc } from './remote/remote-ipc'
 import { createRemoteCanvasRequests, type RemoteCanvasRequests } from './remote/canvas-requests'
 import { createRemoteAccessServer, type RemoteAccessServer } from './remote/remote-server'
+import { createPushNotifications } from './push/push-notifications'
+import { createPushStore } from './push/push-store'
 import { createRemoteFileReader } from './remote/remote-file-reader'
 import { createRemoteHistory } from './remote/remote-history'
 import { createVoiceTranscriber } from './voice-transcription'
@@ -521,7 +523,11 @@ void app.whenReady().then(async () => {
     }
     return null
   }
+  // Phone notifications re-read pinned questions and the Continue checkpoint on every orchestration
+  // change; assigned once they exist, further down.
+  let notifyOrchestrationChanged = (): void => undefined
   const publishOrchestrationState = (record: OrchestrationRecord): void => {
+    notifyOrchestrationChanged()
     const state = orchestrationControlState(record)
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.webContents.isDestroyed()) window.webContents.send(ORCHESTRATOR_CHANNELS.changed, state)
@@ -1088,7 +1094,25 @@ void app.whenReady().then(async () => {
     lineage: conversationLineage,
     orchestrators: orchestratorConversations
   })
+  // "Toucan needs you" on a paired phone (#2). Opt-in per phone, and only while the listener is up.
+  // Someone actively at the desktop (a Toucan window focused and input within the last minute) is
+  // not paged: the canvas's own attention badges already reach them.
+  const pushNotifications = createPushNotifications({
+    store: createPushStore({
+      path: join(app.getPath('userData'), 'push-notifications.json'),
+      vault: createSafeStorageVault(safeStorage, mainLog('phone notifications')),
+      log: mainLog('phone notifications')
+    }),
+    workspace: () => remote.workspace(),
+    orchestration: () => remote.orchestration,
+    listening: () => remote.state().listening,
+    attended: () => BrowserWindow.getFocusedWindow() !== null && powerMonitor.getSystemIdleTime() < 60,
+    log: mainLog('phone notifications')
+  })
+  agentEvents.observe((id, event) => pushNotifications.observe(id, event))
+  notifyOrchestrationChanged = () => pushNotifications.orchestrationChanged()
   const remote = createRemoteAccessServer({
+    push: pushNotifications,
     history: createRemoteHistory({
       history: conversationHistory,
       workspace: async () => (await workspace.load()).state,
@@ -1335,6 +1359,7 @@ void app.whenReady().then(async () => {
     void messagingEndpoint.close()
     ticketChanges.shutdown()
     fileView.shutdown()
+    pushNotifications.dispose()
     void remote.shutdown()
     voiceTranscriber.shutdown()
     stopDictationCleanup()
