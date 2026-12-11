@@ -36,6 +36,7 @@ import {
   reconnectDelayMs,
   restoredChatConnectionState,
   sendBlockedReason,
+  sendWillQueue,
   sendFailed,
   withActivityBody,
   withAnswer,
@@ -217,13 +218,37 @@ test('the sent message reaches the transcript only as the echoed event, exactly 
   )
 })
 
-test('a working session is blocked with a hint rather than queued or steered', () => {
+test('a working session still accepts a draft: the send is queued on the host, not blocked', () => {
   const working = draftChanged(live([{ type: 'status', status: 'working' }]), 'and also this')
-  assert.match(sendBlockedReason(working) ?? '', /Working/)
-  assert.equal(canSendDraft(working), false)
-  // Blocked means the draft is untouched: nothing is held in a hidden queue on the phone.
-  assert.deepEqual(beginSend(working, 'r1'), working)
-  assert.equal(working.draft, 'and also this')
+  assert.equal(sendBlockedReason(working), null)
+  assert.equal(canSendDraft(working), true)
+  assert.equal(sendWillQueue(working), true)
+  assert.equal(sendWillQueue(draftChanged(live(READY), 'x')), false)
+  const sending = beginSend(working, 'r1')
+  assert.deepEqual(sending.send, { status: 'sending', requestId: 'r1', text: 'and also this' })
+  // The host answers ok once it queued it; nothing is held locally and the draft is gone.
+  const queued = applyFrames(sending, [
+    frame({ type: 'prompt_result', requestId: 'r1', ok: true }),
+    frame({ type: 'queue', items: [{ id: 'q1', text: 'and also this' }] })
+  ])
+  assert.deepEqual(queued.send, { status: 'idle' })
+  assert.equal(queued.draft, '')
+  assert.deepEqual(queued.queue, [{ id: 'q1', text: 'and also this' }])
+  // Even an idle session with messages still waiting queues, so order holds.
+  assert.equal(sendWillQueue(queued), true)
+})
+
+test('the queue is replaced wholesale by each frame, and a refused edit is reported until the next keystroke', () => {
+  const one = applyFrames(live(READY), [frame({ type: 'queue', items: [{ id: 'q1', text: 'a' }] })])
+  const none = applyFrames(one, [frame({ type: 'queue', items: [] })])
+  assert.deepEqual(none.queue, [])
+  const refused = applyFrames(one, [
+    frame({ type: 'queue_result', requestId: 'r', ok: false, message: 'That message is no longer waiting.' })
+  ])
+  assert.equal(refused.queueFailure, 'That message is no longer waiting.')
+  assert.equal(draftChanged(refused, 'x').queueFailure, null)
+  const accepted = applyFrames(one, [frame({ type: 'queue_result', requestId: 'r', ok: true })])
+  assert.equal(accepted.queueFailure, null)
 })
 
 test('a session that is not live, exited, or waiting on an answer is never a send target', () => {

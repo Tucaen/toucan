@@ -1110,8 +1110,8 @@ void app.whenReady().then(async () => {
     chats: agentEvents,
     // What a paired phone may drive. `startPrompt` rather than `prompt` on purpose: the phone
     // needs to know its message was delivered, which is decided immediately, not when the turn it
-    // started finally ends. And it is the non-steering path, so a busy session refuses out loud
-    // instead of the prompt being injected into a turn already under way.
+    // started finally ends. And it is the non-steering path; the remote server queues a mid-turn phone message
+    // itself and calls this once the turn ends, so nothing is injected into a turn under way.
     // Answering is the reason the phone is useful at all: without it a remote chat stalls at the
     // first permission request. Both answer paths are the *same* manager operations the desktop's
     // own cards call, so the pending-request map decides a race between the two devices.

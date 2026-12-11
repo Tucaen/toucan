@@ -2126,3 +2126,51 @@ body {
   display: flex;
   gap: 8px;
 }
+
+/* Messages waiting on the host for the turn to end; edit or withdraw until it hands them over. */
+.composer-queue {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.composer-queue > small {
+  color: var(--muted, #8995a4);
+}
+
+.composer-queue ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queued-prompt {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.queued-prompt-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.queued-prompt textarea {
+  min-height: 70px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #101520;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+.queued-prompt-actions {
+  display: flex;
+  gap: 8px;
+}

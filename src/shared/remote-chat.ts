@@ -67,6 +67,20 @@ export type RemoteChatServerMessage =
    * like an activity body; its activities are slim like every other frame's.
    */
   | { type: 'history_result'; requestId: string; ok: boolean; message?: string; page?: RemoteTranscriptPage }
+  /**
+   * The messages waiting for this chat's turn to end, oldest first: the whole list, sent on join and
+   * after every change, so a client replaces its copy rather than merging. A `prompt` sent while the
+   * session is working lands here (`prompt_result` is ok) and is delivered when the turn ends.
+   */
+  | { type: 'queue'; items: RemoteQueuedPrompt[] }
+  /** The verdict on one `queue_edit` / `queue_withdraw`; the new list itself arrives as `queue`. */
+  | { type: 'queue_result'; requestId: string; ok: boolean; message?: string }
+
+/** One message waiting on the host to be delivered when the turn ends. */
+export interface RemoteQueuedPrompt {
+  id: string
+  text: string
+}
 
 /**
  * What a paired client may ask the host to do on a chat socket. Answering a pending request is a
@@ -103,6 +117,10 @@ export type RemoteChatClientMessage =
    * answered with a verdict for the same reason an `activity` is.
    */
   | { type: 'history'; requestId: string; before: string }
+  /** Rewrites a message still waiting in the host's queue; refused once it was delivered or withdrawn. */
+  | { type: 'queue_edit'; requestId: string; id: string; text: string }
+  /** Takes a waiting message back. */
+  | { type: 'queue_withdraw'; requestId: string; id: string }
   /**
    * "I am looking at this chat." The one client frame with no `requestId` and no verdict, because
    * it is the one that asks for nothing back: the badge it retires is republished by the canvas in
@@ -247,6 +265,7 @@ export function parseRemoteChatServerMessage(raw: unknown): RemoteChatServerMess
     activity?: unknown
     start?: unknown
     page?: unknown
+    items?: unknown
   }
   if (message.type === 'snapshot' && message.state && typeof message.state === 'object') {
     return { type: 'snapshot', state: message.state as AgentTranscriptState, start: entryPosition(message.start) }
@@ -275,6 +294,23 @@ export function parseRemoteChatServerMessage(raw: unknown): RemoteChatServerMess
       ...(message.activity && typeof message.activity === 'object'
         ? { activity: message.activity as AgentActivity }
         : {})
+    }
+  }
+  if (message.type === 'queue' && Array.isArray(message.items)) {
+    const items = message.items.flatMap((item: unknown): RemoteQueuedPrompt[] => {
+      const entry = item as { id?: unknown; text?: unknown } | null
+      return entry && typeof entry.id === 'string' && typeof entry.text === 'string'
+        ? [{ id: entry.id, text: entry.text }]
+        : []
+    })
+    return { type: 'queue', items }
+  }
+  if (message.type === 'queue_result' && typeof message.requestId === 'string' && typeof message.ok === 'boolean') {
+    return {
+      type: 'queue_result',
+      requestId: message.requestId,
+      ok: message.ok,
+      ...(typeof message.message === 'string' ? { message: message.message } : {})
     }
   }
   if (message.type === 'history_result' && typeof message.requestId === 'string' && typeof message.ok === 'boolean') {
@@ -336,6 +372,7 @@ export function parseRemoteChatClientMessage(raw: unknown): RemoteChatClientMess
     modelId?: unknown
     activityId?: unknown
     before?: unknown
+    id?: unknown
   }
   // Ahead of the correlation guard: a read is answered by nothing, so demanding a `requestId` for
   // it would refuse the frame over the one field it has no use for.
@@ -378,6 +415,14 @@ export function parseRemoteChatClientMessage(raw: unknown): RemoteChatClientMess
     if (typeof message.before !== 'string') return null
     if (message.before.length === 0 || message.before.length > REMOTE_CHAT_HISTORY_KEY_LIMIT) return null
     return { type: 'history', requestId: message.requestId, before: message.before }
+  }
+  if (message.type === 'queue_edit' || message.type === 'queue_withdraw') {
+    if (typeof message.id !== 'string' || message.id.length === 0 || message.id.length > REMOTE_CHAT_ACTIVITY_ID_LIMIT)
+      return null
+    if (message.type === 'queue_withdraw')
+      return { type: 'queue_withdraw', requestId: message.requestId, id: message.id }
+    if (typeof message.text !== 'string') return null
+    return { type: 'queue_edit', requestId: message.requestId, id: message.id, text: message.text }
   }
   if (message.type === 'decision') {
     if (typeof message.decisionId !== 'string' || message.decisionId.length === 0) return null

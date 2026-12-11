@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { createAgentEventBroker, type AgentEventBroker } from '../src/main/agent-event-broker'
 import { createRemoteAccessStore, type RemoteAccessStore } from '../src/main/remote/remote-access-store'
@@ -757,7 +757,7 @@ const refusingAnswers = {
 async function joinedChat(options: {
   sessions?: RemoteChatSessionOperations
   read?: RemoteChatRead
-}): Promise<{ server: RemoteAccessServer; chats: AgentEventBroker; socket: ChatSocket }> {
+}): Promise<{ server: RemoteAccessServer; chats: AgentEventBroker; socket: ChatSocket; token: string }> {
   const chats = createAgentEventBroker()
   const { server, store } = harness({
     chats,
@@ -768,7 +768,7 @@ async function joinedChat(options: {
   server.publishWorkspace(CHAT_PROJECTION)
   const socket = connectChat(server.state().boundPort!, 'chat-1', { header: store.read().token })
   assert.equal((await socket.next()).type, 'snapshot')
-  return { server, chats, socket }
+  return { server, chats, socket, token: store.read().token }
 }
 
 describe('sending a message over a chat socket', () => {
@@ -801,7 +801,7 @@ describe('sending a message over a chat socket', () => {
     socket.close()
   })
 
-  test('a busy session refuses with its own reason rather than queueing or steering', async () => {
+  test('a refusal from an idle-looking session is passed through with its own reason', async () => {
     const sessions = recordingSessions(() => ({ ok: false, message: 'The agent session is busy.' }))
     const { socket } = await joinedChat({ sessions: sessions.operations })
 
@@ -889,6 +889,155 @@ describe('sending a message over a chat socket', () => {
     assert.equal((await socket.next()).type, 'event')
     assert.deepEqual(sessions.prompts, [])
     socket.close()
+  })
+})
+
+/**
+ * Queueing from the phone: a prompt sent while the session works waits on the host, in order,
+ * editable and withdrawable, and is delivered one per idle turn - the desktop outbox's semantics.
+ */
+describe('queueing a message while the session works', () => {
+  async function queueFrame(socket: ChatSocket): Promise<{ id: string; text: string }[]> {
+    const message = await socket.next()
+    assert.equal(message.type, 'queue')
+    return (message as { items: { id: string; text: string }[] }).items
+  }
+
+  test('a prompt during a turn is accepted and queued, not refused and not sent', async () => {
+    const sessions = recordingSessions(() => ({ ok: true }))
+    const { chats, socket } = await joinedChat({ sessions: sessions.operations })
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+
+    await socket.send(JSON.stringify({ type: 'prompt', requestId: 'r1', text: '  and also this  ' }))
+    const items = await queueFrame(socket)
+    assert.deepEqual(
+      items.map((item) => item.text),
+      ['and also this']
+    )
+    assert.deepEqual(await verdict(socket), { type: 'prompt_result', requestId: 'r1', ok: true })
+    assert.deepEqual(sessions.prompts, [])
+    socket.close()
+  })
+
+  test('queued messages are delivered one per idle turn, oldest first', async () => {
+    const sessions = recordingSessions(() => ({ ok: true }))
+    const { chats, socket } = await joinedChat({ sessions: sessions.operations })
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+    for (const [index, text] of ['first', 'second'].entries()) {
+      await socket.send(JSON.stringify({ type: 'prompt', requestId: `r${index}`, text }))
+      await queueFrame(socket)
+      await verdict(socket)
+    }
+
+    chats.publish('chat-1', { type: 'status', status: 'ready' })
+    assert.equal((await socket.next()).type, 'event')
+    assert.deepEqual(
+      (await queueFrame(socket)).map((item) => item.text),
+      ['second']
+    )
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        sessions.prompts.map((p) => p.text),
+        ['first']
+      )
+    )
+
+    // The delivered one starts a turn; its end hands over the next, never two at once.
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+    chats.publish('chat-1', { type: 'status', status: 'ready' })
+    await socket.next()
+    assert.deepEqual(await queueFrame(socket), [])
+    await vi.waitFor(() =>
+      assert.deepEqual(
+        sessions.prompts.map((p) => p.text),
+        ['first', 'second']
+      )
+    )
+    socket.close()
+  })
+
+  test('a queued message can be edited or withdrawn until it is delivered', async () => {
+    const sessions = recordingSessions(() => ({ ok: true }))
+    const { chats, socket } = await joinedChat({ sessions: sessions.operations })
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+    await socket.send(JSON.stringify({ type: 'prompt', requestId: 'r1', text: 'one' }))
+    const [first] = await queueFrame(socket)
+    await verdict(socket)
+    await socket.send(JSON.stringify({ type: 'prompt', requestId: 'r2', text: 'two' }))
+    await queueFrame(socket)
+    await verdict(socket)
+
+    await socket.send(JSON.stringify({ type: 'queue_edit', requestId: 'e1', id: first!.id, text: ' one, revised ' }))
+    assert.deepEqual(
+      (await queueFrame(socket)).map((item) => item.text),
+      ['one, revised', 'two']
+    )
+    assert.deepEqual(await socket.next(), { type: 'queue_result', requestId: 'e1', ok: true })
+
+    await socket.send(JSON.stringify({ type: 'queue_withdraw', requestId: 'w1', id: first!.id }))
+    assert.deepEqual(
+      (await queueFrame(socket)).map((item) => item.text),
+      ['two']
+    )
+    assert.equal((await socket.next()).type, 'queue_result')
+
+    // A second withdraw (or an edit of an entry that is gone) is refused with a reason.
+    await socket.send(JSON.stringify({ type: 'queue_withdraw', requestId: 'w2', id: first!.id }))
+    assert.deepEqual(await socket.next(), {
+      type: 'queue_result',
+      requestId: 'w2',
+      ok: false,
+      message: 'That message is no longer waiting.'
+    })
+    await socket.send(JSON.stringify({ type: 'queue_edit', requestId: 'e2', id: first!.id, text: 'x' }))
+    assert.equal(((await socket.next()) as { ok: boolean }).ok, false)
+    await socket.send(JSON.stringify({ type: 'queue_edit', requestId: 'e3', id: 'whatever', text: '   ' }))
+    assert.equal(((await socket.next()) as { message?: string }).message, 'Type a message first.')
+    assert.deepEqual(sessions.prompts, [])
+    socket.close()
+  })
+
+  test('a refused delivery keeps the message queued instead of dropping it', async () => {
+    const sessions = recordingSessions(() => ({ ok: false, message: 'The agent session is busy.' }))
+    const { chats, socket } = await joinedChat({ sessions: sessions.operations })
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+    await socket.send(JSON.stringify({ type: 'prompt', requestId: 'r1', text: 'keep me' }))
+    await queueFrame(socket)
+    await verdict(socket)
+
+    chats.publish('chat-1', { type: 'status', status: 'ready' })
+    await socket.next()
+    await queueFrame(socket) // claimed
+    assert.deepEqual(
+      (await queueFrame(socket)).map((item) => item.text),
+      ['keep me']
+    ) // restored
+    socket.close()
+  })
+
+  test('a phone that rejoins finds its queue still waiting', async () => {
+    const sessions = recordingSessions(() => ({ ok: true }))
+    const { chats, server, socket, token } = await joinedChat({ sessions: sessions.operations })
+    chats.publish('chat-1', { type: 'status', status: 'working' })
+    await socket.next()
+    await socket.send(JSON.stringify({ type: 'prompt', requestId: 'r1', text: 'still here' }))
+    await queueFrame(socket)
+    await verdict(socket)
+    socket.close()
+    await socket.closed
+
+    const again = connectChat(server.state().boundPort!, 'chat-1', { header: token })
+    assert.equal((await again.next()).type, 'snapshot')
+    assert.deepEqual(
+      (await queueFrame(again)).map((item) => item.text),
+      ['still here']
+    )
+    again.close()
   })
 })
 

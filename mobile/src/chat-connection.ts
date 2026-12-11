@@ -10,7 +10,8 @@ import {
   promptTextProblem,
   REMOTE_CHAT_ACTIVITY_ID_LIMIT,
   REMOTE_CHAT_HISTORY_KEY_LIMIT,
-  type RemoteChatServerMessage
+  type RemoteChatServerMessage,
+  type RemoteQueuedPrompt
 } from '../../src/shared/remote-chat'
 import { openActivity, openMessage, type RemoteTranscriptPage } from '../../src/shared/remote-transcript-page'
 import { pendingRequestFrom, type PendingRequest } from './chat-view'
@@ -44,8 +45,8 @@ export type ChatConnectionPhase =
   | 'gone'
 
 /**
- * A send is one slot, not a queue, because the composer is closed while a turn is working: there
- * is never a second prompt waiting behind the first.
+ * A send is one slot: the verdict of the frame on the wire. A message sent while a turn works is
+ * accepted by the host and waits in *its* queue (`ChatConnectionState.queue`), not in this slot.
  */
 export type ChatSendState =
   | { status: 'idle' }
@@ -131,6 +132,13 @@ export interface ChatConnectionState {
   model: ChatModelState
   /** Open tool cards by activity id; see `ChatActivityBodyState`. */
   activityBodies: Record<string, ChatActivityBodyState>
+  /**
+   * Messages waiting on the host for the turn to end, replaced wholesale by each `queue` frame -
+   * the host owns the list, the phone only shows it and asks to edit or withdraw an entry.
+   */
+  queue: RemoteQueuedPrompt[]
+  /** Why the last edit or withdraw was refused; cleared by the next draft change. */
+  queueFailure: string | null
 }
 
 /** @internal exported for tests */
@@ -145,7 +153,9 @@ export function initialChatConnectionState(): ChatConnectionState {
     send: { status: 'idle' },
     answer: { status: 'idle' },
     model: { status: 'idle' },
-    activityBodies: {}
+    activityBodies: {},
+    queue: [],
+    queueFailure: null
   }
 }
 
@@ -213,6 +223,10 @@ export function applyServerFrame(state: ChatConnectionState, raw: unknown, now: 
     }
     case 'history_result':
       return applyHistoryResult(state, message)
+    case 'queue':
+      return { ...state, queue: message.items }
+    case 'queue_result':
+      return message.ok ? state : { ...state, queueFailure: message.message ?? 'The host refused the change.' }
     case 'snapshot': {
       const start = message.start ?? 0
       return {
@@ -514,8 +528,10 @@ export function connectionLost(state: ChatConnectionState): ChatConnectionState 
       body.status === 'loading' ? activityBodyFailed(current, activityId, DISCONNECTED_WHILE_FETCHING) : current,
     modelChangeFailed(answerFailed(unpaged, DISCONNECTED_WHILE_ANSWERING), DISCONNECTED_WHILE_SWITCHING)
   )
-  if (dropped.send.status !== 'sending') return { ...dropped, phase }
-  return { ...recoverDraft(dropped, dropped.send.text, DISCONNECTED_WHILE_SENDING), phase }
+  // The host's queue is re-sent on rejoin when anything still waits, so a stale copy is dropped now.
+  const base: ChatConnectionState = { ...dropped, phase, queue: [] }
+  if (dropped.send.status !== 'sending') return base
+  return { ...recoverDraft(base, dropped.send.text, DISCONNECTED_WHILE_SENDING), phase }
 }
 
 /** @internal exported for tests */
@@ -696,16 +712,14 @@ export function draftChanged(state: ChatConnectionState, draft: string): ChatCon
   // Typing is the acknowledgement of a failure notice; keeping it up would leave the composer
   // permanently accusing the reader of a send they have already moved past.
   const send: ChatSendState = state.send.status === 'failed' ? { status: 'idle' } : state.send
-  return { ...state, draft, send }
+  return { ...state, draft, send, queueFailure: null }
 }
 
 /**
- * Why the composer will not send right now, or null when it will. This is the *whole* busy policy
- * on the phone: sending is **blocked with a hint** while a turn is working rather than queued.
- * Queuing would mean a prompt sitting on the phone that neither the desktop's outbox nor the
- * transcript shows, and steering would mean an accidental nudge into a turn already in flight -
- * so a working session is simply not a send target, and the host independently refuses one, which
- * is what makes a race visible instead of silent.
+ * Why the composer will not send right now, or null when it will. A working turn is *not* a reason:
+ * a message sent then is queued on the host and delivered when the turn ends, as on the desktop,
+ * and the queue is shown under the transcript so it is never invisible. What does block is a
+ * session that cannot take a message at all, or one waiting on an answer.
  */
 export function sendBlockedReason(state: ChatConnectionState): string | null {
   if (state.phase === 'gone') return 'This chat is no longer open on the desktop.'
@@ -713,7 +727,7 @@ export function sendBlockedReason(state: ChatConnectionState): string | null {
   if (state.send.status === 'sending') return 'Sending…'
   const status = state.transcript?.status
   if (status === undefined) return 'Not connected.'
-  if (status === 'working' || status === 'starting') return 'Working — you can send when the turn finishes.'
+  if (status === 'starting') return 'The session is starting — you can send in a moment.'
   if (status === 'auth_required') return 'This session needs sign-in. Use the provider sign-in panel above.'
   if (status === 'exited') return 'This session has exited.'
   if (pendingRequest(state)) {
@@ -732,6 +746,12 @@ export function sendBlockedReason(state: ChatConnectionState): string | null {
  */
 export function composerHidden(state: ChatConnectionState): boolean {
   return pendingRequest(state) !== null
+}
+
+/** True while a send would be queued behind the turn rather than start one. */
+export function sendWillQueue(state: ChatConnectionState): boolean {
+  const status = state.transcript?.status
+  return status === 'working' || state.queue.length > 0
 }
 
 /** What the composer offers, decided in one place so the button and the hint cannot disagree. */

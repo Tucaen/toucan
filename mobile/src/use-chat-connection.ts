@@ -83,6 +83,10 @@ export interface ChatConnection extends ChatConnectionState {
    * can call it whenever it comes into view.
    */
   onLoadHistory(): void
+  /** Rewrites a message waiting in the host's queue. */
+  onQueueEdit(id: string, text: string): void
+  /** Takes a waiting message back. */
+  onQueueWithdraw(id: string): void
 }
 
 export function useChatConnection(host: SavedHost, chatId: string, onUnauthorized: () => void): ChatConnection {
@@ -300,8 +304,22 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
     })
   }, [])
 
+  const onQueueEdit = useCallback((id: string, text: string) => {
+    if (!writeToSocket(live.current, { type: 'queue_edit', requestId: newLocalId(), id, text })) {
+      setState((current) => ({ ...current, queueFailure: 'Not connected — the message was not changed.' }))
+    }
+  }, [])
+
+  const onQueueWithdraw = useCallback((id: string) => {
+    if (!writeToSocket(live.current, { type: 'queue_withdraw', requestId: newLocalId(), id })) {
+      setState((current) => ({ ...current, queueFailure: 'Not connected — the message was not withdrawn.' }))
+    }
+  }, [])
+
   return {
     ...state,
+    onQueueEdit,
+    onQueueWithdraw,
     onDraftChange,
     onSend,
     onApprove,

@@ -14,6 +14,7 @@ import {
   pinnedQuestionNote
 } from '../../src/shared/orchestration-question-answer'
 import type { RemoteChatSummary } from '../../src/shared/remote-access'
+import { promptTextProblem } from '../../src/shared/remote-chat'
 import type { OrchestrationOpenQuestion } from '../../src/shared/ticket-session-spawn'
 import { decisionContext } from '../../src/shared/decision-context'
 import { isToucanOriginText } from '../../src/shared/toucan-origin'
@@ -30,6 +31,7 @@ import {
   modelPickerBlockedReason,
   pendingRequest,
   sendBlockedReason,
+  sendWillQueue,
   visibleTranscript
 } from './chat-connection'
 import {
@@ -395,6 +397,7 @@ export default function ChatScreen({
       {/* One decision at a time, and while it stands the plain composer is gone rather than
           disabled: free text must not be able to bypass the channel the agent is waiting on. */}
       {pending && <PendingRequestCard key={pending.id} pending={pending} connection={connection} host={host} />}
+      <QueuedMessages connection={connection} />
       {!composerHidden(connection) && <Composer connection={connection} host={host} />}
     </main>
   )
@@ -1004,10 +1007,80 @@ function DecisionCard({
 }
 
 /**
+ * The messages waiting for the turn to end, as in the desktop's composer queue: each can be edited
+ * or withdrawn until the host hands it to the session. The list is the host's (a `queue` frame), so
+ * it survives a dropped socket. "Send now" is the desktop's steering and is deliberately absent:
+ * the phone never injects into a turn in flight.
+ */
+function QueuedMessages({ connection }: { connection: ChatConnection }): JSX.Element | null {
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+  if (connection.queue.length === 0 && !connection.queueFailure) return null
+  const count = connection.queue.length
+  return (
+    <div className="composer-queue">
+      {count > 0 && (
+        <small>
+          {count} message{count === 1 ? '' : 's'} waiting for the agent to finish
+        </small>
+      )}
+      {connection.queueFailure && (
+        <p className="send-error" role="alert">
+          {connection.queueFailure}
+        </p>
+      )}
+      <ul aria-label="Queued messages">
+        {connection.queue.map((entry) =>
+          editing?.id === entry.id ? (
+            <li key={entry.id} className="queued-prompt" data-editing="true">
+              <textarea
+                aria-label="Edit queued message"
+                value={editing.text}
+                onChange={(event) => setEditing({ id: entry.id, text: event.target.value })}
+              />
+              <div className="queued-prompt-actions">
+                <button
+                  type="button"
+                  disabled={promptTextProblem(editing.text) !== null}
+                  onClick={() => {
+                    connection.onQueueEdit(entry.id, editing.text)
+                    setEditing(null)
+                  }}
+                >
+                  Save
+                </button>
+                <button type="button" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+              </div>
+            </li>
+          ) : (
+            <li key={entry.id} className="queued-prompt">
+              <span className="queued-prompt-text">{entry.text}</span>
+              <div className="queued-prompt-actions">
+                <button type="button" onClick={() => setEditing({ id: entry.id, text: entry.text })}>
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="queued-prompt-withdraw"
+                  onClick={() => connection.onQueueWithdraw(entry.id)}
+                >
+                  Withdraw
+                </button>
+              </div>
+            </li>
+          )
+        )}
+      </ul>
+    </div>
+  )
+}
+
+/**
  * Multiline text, a microphone and a send button; no slash commands, no mentions, no drafts sync.
- * The busy policy is visible rather than clever: while a turn is working the button is disabled
- * and says so, so a prompt is never queued invisibly on the phone nor steered into a turn in
- * flight. A refused or unconfirmed send puts the text straight back and reports the reason.
+ * While a turn is working the button says Queue: the host holds the message and delivers it when
+ * the turn ends, never steering it into a turn in flight. A refused or unconfirmed send puts the
+ * text straight back and reports the reason.
  *
  * Dictation lands in the draft, after whatever is already there, and never sends: on a phone the
  * transcript needs reading at least as much as on the desktop.
@@ -1049,7 +1122,7 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
           aria-label="Message"
         />
         <button type="submit" className="composer-send" disabled={!canSend}>
-          {connection.send.status === 'sending' ? '…' : 'Send'}
+          {connection.send.status === 'sending' ? '…' : sendWillQueue(connection) ? 'Queue' : 'Send'}
         </button>
       </div>
       {/* What the microphone heard so far, or why it stopped; the row itself stays one line. */}
