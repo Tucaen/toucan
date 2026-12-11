@@ -137,8 +137,8 @@ the browser asks; from then on that PC tells this phone whenever something is wa
 - an orchestrator stopped at its spawn budget, waiting for **Continue (+20)**.
 
 A finished or failed turn does not notify. Each waiting condition notifies once; several that come
-up together arrive as one notification, and nothing is sent while you are actively using the
-desktop. Tapping a notification opens the chat (or the orchestrator's pinned questions) on the
+up together arrive as one notification. While you are actively using the desktop nothing is sent;
+what is still waiting when you step away is sent then. Tapping a notification opens the chat (or the orchestrator's pinned questions) on the
 host it came from.
 
 What it needs:
