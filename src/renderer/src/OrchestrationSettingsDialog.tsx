@@ -168,6 +168,12 @@ function ContractAside({ id }: { id: string }): JSX.Element {
           <li key={line}>{line}</li>
         ))}
       </ul>
+      <p>Answer-only tickets:</p>
+      <ul>
+        {TICKET_CONTRACT_SUMMARY.answerTickets.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
       <p>The contract is appended to every ticket prompt and wins over the skill.</p>
     </aside>
   )

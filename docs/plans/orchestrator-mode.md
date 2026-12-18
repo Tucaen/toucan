@@ -136,7 +136,10 @@ wakes do not wait for the next debounced save.
 - The prompt is the configured **implementation skill** (default `/implement`) with the ticket
   body, followed by the **ticket contract**: stay in the given worktree, commit to its branch,
   never push, merge or open a PR, and end with a final report of verification commands,
-  unresolved review findings and open questions. The contract wins over the skill.
+  unresolved review findings and open questions. The contract wins over the skill. A ticket with
+  `kind: "answer"` (answer-only) gets no skill: its prompt is the ticket body followed by a slim
+  contract - stay in the worktree, change and commit nothing, answer from the code with files and
+  lines as the final report, plus the shared interrupted-tool-call, file-link and own-files rules.
 - The no-push rule is enforced, not only requested: the spawned worktree gets a `pre-push` hook
   that refuses. Ticket branches are never pushed; only the target branch is (see Merging).
 - The orchestrator may answer a ticket session's _questions_ with a follow-up. It never answers

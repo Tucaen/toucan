@@ -168,9 +168,19 @@ export function ticketRunProvider(run: Pick<TicketRun, 'provider'> | undefined):
   return run?.provider ?? 'claude'
 }
 
+/** The only non-default ticket kind: a ticket that asks a question, answered from the code. */
+export type TicketKind = 'answer'
+
+export const TICKET_KINDS: readonly TicketKind[] = ['answer']
+
 export interface OrchestrationTicket {
   id: string
   title: string
+  /**
+   * `answer` marks an answer-only ticket: its session starts without the implementation skill, under
+   * the slim answer contract (`answerTicketContract`). Absent is an implementation ticket.
+   */
+  kind?: TicketKind
   /** The ticket's text when the plan was free text; absent when `source` references a tracker item. */
   body?: string
   /** A reference to a tracker item (an issue URL, `#12`, a file path) the orchestrator reads itself. */
@@ -329,7 +339,7 @@ export function sameOrchestration(a: OrchestrationConversation, b: Orchestration
 }
 
 /** A ticket as `plan set` states it: what the orchestrator decides, none of the progress. */
-export type PlannedTicket = Pick<OrchestrationTicket, 'id' | 'title' | 'body' | 'source' | 'blockedBy'>
+export type PlannedTicket = Pick<OrchestrationTicket, 'id' | 'title' | 'kind' | 'body' | 'source' | 'blockedBy'>
 
 export interface OrchestrationPlan {
   task: string
@@ -339,7 +349,7 @@ export interface OrchestrationPlan {
 
 /** What `ticket update` may change: the orchestrator-owned fields, each optional. */
 export type TicketUpdate = Partial<
-  Pick<OrchestrationTicket, 'title' | 'body' | 'source' | 'blockedBy' | 'route' | 'attempts' | 'mergeStatus'>
+  Pick<OrchestrationTicket, 'title' | 'kind' | 'body' | 'source' | 'blockedBy' | 'route' | 'attempts' | 'mergeStatus'>
 >
 
 type Outcome<K extends string, T> =
@@ -356,6 +366,10 @@ function parseBlockedBy(value: unknown, where: string): string[] | string {
   return [...new Set(value.map((id) => id.trim()))]
 }
 
+const isTicketKind = (value: unknown): value is TicketKind => TICKET_KINDS.includes(value as TicketKind)
+
+const KIND_ERROR = `kind must be ${TICKET_KINDS.map((kind) => `"${kind}"`).join(' or ')} (omit it for an implementation ticket)`
+
 function parsePlannedTicket(value: unknown, index: number): PlannedTicket | string {
   const where = `tickets[${index}]`
   if (!isRecord(value)) return `${where} must be an object`
@@ -365,9 +379,11 @@ function parsePlannedTicket(value: unknown, index: number): PlannedTicket | stri
   if (!optionalString(value.source)) return `${where}: source must be a string`
   const blockedBy = parseBlockedBy(value.blockedBy, where)
   if (typeof blockedBy === 'string') return blockedBy
+  if (value.kind !== undefined && !isTicketKind(value.kind)) return `${where}: ${KIND_ERROR}`
   return {
     id: value.id.trim(),
     title: value.title.trim(),
+    ...(value.kind ? { kind: value.kind } : {}),
     ...(typeof value.body === 'string' ? { body: value.body } : {}),
     ...(typeof value.source === 'string' ? { source: value.source } : {}),
     blockedBy
@@ -457,6 +473,8 @@ export function applyPlan(
         const before = previous.get(ticket.id)
         return {
           ...ticket,
+          // A re-plan that leaves `kind` out keeps what the ticket was.
+          ...(!ticket.kind && before?.kind ? { kind: before.kind } : {}),
           ...(before?.route ? { route: before.route } : {}),
           ...(before?.session ? { session: before.session } : {}),
           ...(before?.runs ? { runs: before.runs } : {}),
@@ -531,6 +549,11 @@ export function parseTicketUpdate(value: unknown): Outcome<'patch', TicketUpdate
         if (!nonEmptyString(field)) return refuse('title must be a non-empty string')
         patch.title = field.trim()
         break
+      case 'kind': {
+        if (!isTicketKind(field)) return refuse(KIND_ERROR)
+        patch.kind = field
+        break
+      }
       case 'body':
       case 'source':
         if (typeof field !== 'string') return refuse(`${key} must be a string`)
@@ -874,6 +897,7 @@ function isOrchestrationTicket(value: unknown): value is OrchestrationTicket {
     isRecord(value) &&
     nonEmptyString(value.id) &&
     nonEmptyString(value.title) &&
+    (value.kind === undefined || isTicketKind(value.kind)) &&
     optionalString(value.body) &&
     optionalString(value.source) &&
     Array.isArray(value.blockedBy) &&
@@ -1013,7 +1037,7 @@ export function continueSpawnBudget(record: OrchestrationRecord, now: string): O
   return { ...record, spawnBudget: spawnBudget(record) + SPAWNS_PER_CHECKPOINT, updatedAt: now }
 }
 
-/** The implementation skill a ticket session's prompt opens with, until #36 makes it configurable. */
+/** The implementation skill a ticket session's prompt opens with when no provider configuration names one. */
 export const DEFAULT_IMPLEMENTATION_SKILL = '/implement'
 
 /**
@@ -1738,12 +1762,39 @@ export function ticketContract(worktree: { path: string; branch: string }, scrat
 }
 
 /**
+ * The contract of an answer-only ticket (`kind: 'answer'`): the session starts without the
+ * implementation skill, so the rules that only make sense beside one (commits, tests, lint, dev
+ * servers) are left out and nothing refers to a skill above. What stays is what keeps the session
+ * safe and its report usable: the worktree, no changes, the answer as the final report, and the
+ * rules about interrupted tool calls, file links and its own files.
+ * @internal exported for tests
+ */
+export function answerTicketContract(worktree: { path: string; branch: string }, scratchPath?: string): string {
+  return [
+    TICKET_CONTRACT_HEADING,
+    '',
+    'You are a ticket session started by a Toucan orchestrator. The ticket above only asks a question.',
+    '',
+    `- Stay in your worktree, ${worktree.path}, and work nowhere else.`,
+    '- Answer the question from the code: change no files and commit nothing. Make the answer, with the files and lines it rests on, your final report.',
+    `- ${TOOL_INTERRUPTION_RULE}`,
+    `- ${fileReferenceRule(scratchPath, ticketFolderName(worktree.branch))}`,
+    `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`
+  ].join('\n')
+}
+
+/**
  * The ticket contract as the settings panel shows it beside the implementation-skill field (#39):
  * what a configured skill has to do and must never do for a ticket session to be mergeable. The
  * binding text is `ticketContract`, which wins over the skill; this is its reading for a human
  * choosing the skill.
  */
-export const TICKET_CONTRACT_SUMMARY: { must: readonly string[]; mustNot: readonly string[] } = {
+export const TICKET_CONTRACT_SUMMARY: {
+  must: readonly string[]
+  mustNot: readonly string[]
+  /** What a ticket of `kind: 'answer'` gets instead: no skill at all, so nothing for the skill to do. */
+  answerTickets: readonly string[]
+} = {
   must: [
     'Implement, test, review and commit the ticket in the given worktree, on its branch.',
     'Answer a question-only ticket in the final report, without changing or committing anything.',
@@ -1751,23 +1802,30 @@ export const TICKET_CONTRACT_SUMMARY: { must: readonly string[]; mustNot: readon
     'On request, resolve a rebase conflict with the target, then run the tests asked for (the full test suite unless less is named).',
     'End with a final report: commit, verification commands and results, unresolved review findings and open questions.'
   ],
-  mustNot: ['Push.', 'Merge.', 'Open a pull request.', 'Leave the worktree.']
+  mustNot: ['Push.', 'Merge.', 'Open a pull request.', 'Leave the worktree.'],
+  answerTickets: [
+    'A ticket the orchestrator marks as answer-only starts without the skill, under a shorter contract.',
+    'It stays in its worktree, changes and commits nothing, and answers from the code with the files and lines as its final report.'
+  ]
 }
 
 /**
- * A ticket session's first prompt: the implementation skill with the ticket, then the contract.
+ * A ticket session's first prompt: the implementation skill with the ticket, then the contract; an
+ * answer-only ticket (`kind: 'answer'`) gets the ticket and the slim answer contract, no skill.
  * A free-text ticket carries its body; a tracked one carries its reference, which the session reads
  * with its own tools the way the orchestrator did.
  */
 export function ticketSessionPrompt(
-  ticket: Pick<OrchestrationTicket, 'id' | 'title' | 'body' | 'source'>,
+  ticket: Pick<OrchestrationTicket, 'id' | 'title' | 'kind' | 'body' | 'source'>,
   worktree: { path: string; branch: string },
   skill: string = DEFAULT_IMPLEMENTATION_SKILL,
   scratchPath?: string
 ): string {
   const detail = ticket.body?.trim() || (ticket.source ? `Source: ${ticket.source}` : '')
-  const request = `${skill} ${ticketSessionTitle(ticket)}${detail ? `\n\n${detail}` : ''}`
-  return `${request}\n\n${ticketContract(worktree, scratchPath)}`
+  const request = `${ticketSessionTitle(ticket)}${detail ? `\n\n${detail}` : ''}`
+  // An answer-only ticket never opens with the implementation skill: its steps are all about changing code.
+  if (ticket.kind === 'answer') return `${request}\n\n${answerTicketContract(worktree, scratchPath)}`
+  return `${skill} ${request}\n\n${ticketContract(worktree, scratchPath)}`
 }
 
 /**

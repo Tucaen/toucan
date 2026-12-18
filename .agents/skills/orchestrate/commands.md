@@ -30,7 +30,7 @@ Read it when deciding whether to dispatch, retry, or resume work after a usage-l
 
 ## plan show
 
-`plan show` prints `{ ok: true, record }`. `record` is `null` until the first `plan set`; otherwise it carries `task`, `targetBranch`, `tickets`, `spawnCount` and, once the human has pressed Continue, `spawnBudget` (the count at which spawn next waits for them; absent means 20). A proactively deferred record also carries `pacing` with its state, reason and `retryAt` when a provider reset or Toucan-owned bounded recheck is scheduled. Each ticket has `id`, `title`, `body` or `source`, `blockedBy`, `attempts`, `mergeStatus` (`pending`, `merged`, `unmerged`, `answered`), and `route` and `session` once set.
+`plan show` prints `{ ok: true, record }`. `record` is `null` until the first `plan set`; otherwise it carries `task`, `targetBranch`, `tickets`, `spawnCount` and, once the human has pressed Continue, `spawnBudget` (the count at which spawn next waits for them; absent means 20). A proactively deferred record also carries `pacing` with its state, reason and `retryAt` when a provider reset or Toucan-owned bounded recheck is scheduled. Each ticket has `id`, `title`, `kind` (only `answer` for an answer-only ticket, otherwise absent), `body` or `source`, `blockedBy`, `attempts`, `mergeStatus` (`pending`, `merged`, `unmerged`, `answered`), and `route` and `session` once set.
 
 ## plan set
 
@@ -42,20 +42,22 @@ Read it when deciding whether to dispatch, retry, or resume work after a usage-l
   "targetBranch": "main",
   "tickets": [
     { "id": "1", "title": "Short title", "body": "Free-text ticket", "blockedBy": [] },
-    { "id": "2", "title": "Tracked ticket", "source": "#12", "blockedBy": ["1"] }
+    { "id": "2", "title": "Tracked ticket", "source": "#12", "blockedBy": ["1"] },
+    { "id": "3", "title": "How does X work?", "kind": "answer", "body": "Explain X.", "blockedBy": [] }
   ]
 }
 ```
 
+- A ticket's fields are `id`, `title`, `body` or `source`, `blockedBy` and optionally `kind`. `kind: "answer"` marks an answer-only ticket (a question, no change); any other value is refused, and an implementation ticket simply omits it.
 - Ids are unique; every `blockedBy` entry names another ticket in the plan, and the graph is acyclic.
-- Re-planning is allowed. A ticket that keeps its id keeps its route, session, attempts and merge status; a ticket with a session stays in the plan.
+- Re-planning is allowed. A ticket that keeps its id keeps its route, session, attempts and merge status, and its `kind` when the new plan leaves it out; a ticket with a session stays in the plan.
 - `spawnCount` and `spawnBudget` survive every re-plan.
 
 ## ticket update
 
 `ticket update <id> --json '<fields>'` or `ticket update <id> --file <fields.json>` patches one ticket and prints `{ ok: true, ticket }`.
 
-Fields: `title`, `body`, `source`, `blockedBy`, `attempts` (non-negative integer), `mergeStatus`, and `route` (`tier` of `low`/`medium`/`high`/`frontier`, `model`, `effort`, `confidence` 0-1, `depth` 0-4, `routedBy` `jev`/`orchestrator`, `escalated`, `reviewRequired`). `mergeStatus: answered` marks an answer-only ticket and is refused unless its session has settled with nothing pending, its worktree is clean and its branch holds no commit the target lacks. Toucan owns `id` and `session`; change ids with `plan set`. Prefer `route` and `escalate` over writing `route` by hand. An empty patch is refused.
+Fields: `title`, `kind` (`answer`), `body`, `source`, `blockedBy`, `attempts` (non-negative integer), `mergeStatus`, and `route` (`tier` of `low`/`medium`/`high`/`frontier`, `model`, `effort`, `confidence` 0-1, `depth` 0-4, `routedBy` `jev`/`orchestrator`, `escalated`, `reviewRequired`). `mergeStatus: answered` marks an answer-only ticket and is refused unless its session has settled with nothing pending, its worktree is clean and its branch holds no commit the target lacks. Toucan owns `id` and `session`; change ids with `plan set`. Prefer `route` and `escalate` over writing `route` by hand. An empty patch is refused.
 
 ## route
 
@@ -102,7 +104,7 @@ When Jev is unavailable (no `TYPESAFE_API_KEY`, a timeout, an error), `route` ex
 
 - With only `--ticket`, the session runs on the ticket's recorded route, which is the usual case after `route` or `escalate`. If the picker has dropped the recorded model since, it is resolved again. `--tier` resolves that tier through the mapping instead and records it as your own route. `--model` and `--effort` bypass the mapping entirely. `--effort` overrides a resolved effort. A ticket with no route and neither flag is refused, without counting a spawn.
 - The reply's `route` is what was recorded; `warnings` includes any model fallback.
-- The session's first prompt is the configured implementation skill (default `/implement`) with the ticket, then the ticket contract.
+- The session's first prompt is the configured implementation skill (default `/implement`) with the ticket, then the ticket contract. A `kind: "answer"` ticket gets no skill: its prompt is the ticket, then a slim answer-only contract (worktree, change and commit nothing, the answer with files and lines as the final report, plus the interrupted-tool-call, file-link and own-files rules).
 - Toucan creates a worktree on a fresh `ticket/<scope>/<id>` branch from `targetBranch` (a retry gets `ticket/<scope>/<id>-2`, and so on; the folder is `ticket-<scope>-<id>`), records the attempt and answers within seconds: `state` is `starting`, `attempt` the one-based position in the ticket's `runs`, and `session` the attempt's `worktreePath` and `branch`. Then it runs the project's setup command there (up to 15 minutes) and opens the session on the canvas with the ticket as its first prompt. End your turn and wait for the [wake](#spawn-pending); never wait for the start inside a command.
 - The model and effort the running session reports come with the `started` wake, and `status` shows the session once it is up. When they differ from what you asked for, the wake says so: treat the session as running on the reported values.
 - Orchestrations are provider-homogeneous: the ticket session runs on your own provider, so a Claude orchestrator spawns Claude sessions and a Codex orchestrator Codex sessions, each routed through that provider's own tier mapping. `--provider` may only name your own provider, and `--project` only the orchestrator's own project.
@@ -176,7 +178,7 @@ Events that arrive close together come as one message. The message names the eve
 
 ## status
 
-`status` prints `{ ok: true, tickets, unrecorded, pacing, pendingPermissionPrompts, openQuestions }` (plus `unrecordedError` when Git could not be read, in which case `unrecorded` is empty and says nothing). `pacing` is the durable proactive deferral or `null`; after a forced spawn it carries `forced: { ticketId, by, at, reason }`, alone when no deferral is pending. Each ticket has `id`, `title`, `blockedBy`, `attempts`, `mergeStatus`, `session` (or `null`), `route` (or `null`), and:
+`status` prints `{ ok: true, tickets, unrecorded, pacing, pendingPermissionPrompts, openQuestions }` (plus `unrecordedError` when Git could not be read, in which case `unrecorded` is empty and says nothing). `pacing` is the durable proactive deferral or `null`; after a forced spawn it carries `forced: { ticketId, by, at, reason }`, alone when no deferral is pending. Each ticket has `id`, `title`, `kind` (only for an answer-only ticket), `blockedBy`, `attempts`, `mergeStatus`, `session` (or `null`), `route` (or `null`), and:
 
 - `state`: `not spawned`, `not running` (Toucan is not running its session, e.g. after a restart), or the live session's `starting`, `ready`, `working`, `auth_required`, `exited`.
 - `permissionPrompt`: `{ title, answeredBy: "human" }` while the session waits on a tool-permission prompt, else `null`.

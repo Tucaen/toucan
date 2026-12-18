@@ -1318,6 +1318,7 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
       return {
         id: ticket.id,
         title: ticket.title,
+        ...(ticket.kind ? { kind: ticket.kind } : {}),
         blockedBy: ticket.blockedBy,
         attempts: ticket.attempts,
         mergeStatus: ticket.mergeStatus,

@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'vitest'
 import { classifyMarkdownLink } from '../src/shared/local-file-link'
 import {
+  answerTicketContract,
   applyPlan,
   applyTicketUpdate,
   clearOrchestrationPacing,
@@ -11,6 +12,8 @@ import {
   TOOL_INTERRUPTION_RULE,
   SPAWNS_PER_CHECKPOINT,
   TICKET_CONTRACT_HEADING,
+  TICKET_CONTRACT_SUMMARY,
+  ownFilesRule,
   ticketContract,
   ticketFolderName,
   isOrchestrationRecord,
@@ -855,4 +858,95 @@ test('a followup answers a question through its free-text slots, and refuses one
     questions: [{ ...base, id: 'pick', question: 'Pick one', input: 'select' as const, required: true }]
   }
   assert.match(decisionAnswerFromText(fixed, 'Use JSON').error ?? '', /Pick one.*A.*waits for the human/)
+})
+
+// Answer-only tickets: `kind: 'answer'` drops the implementation skill and slims the contract.
+
+const answerPlan = {
+  task: 't',
+  targetBranch: 'main',
+  tickets: [
+    { id: 'q', title: 'How does X work?', body: 'Explain X.', kind: 'answer' },
+    { id: 'i', title: 'Build Y', body: 'Do Y.' }
+  ]
+}
+
+test('a ticket kind is parsed in a plan and a ticket update, and an unknown one is refused', () => {
+  const plan = planned(answerPlan)
+  assert.equal(plan.tickets[0].kind, 'answer')
+  assert.equal('kind' in plan.tickets[1], false)
+  assert.match(
+    parsePlanInput({ ...answerPlan, tickets: [{ id: 'q', title: 'T', kind: 'implementation' }] }).error ?? '',
+    /tickets\[0\].*kind must be "answer"/
+  )
+  assert.match(parsePlanInput({ ...answerPlan, tickets: [{ id: 'q', title: 'T', kind: null }] }).error ?? '', /kind/)
+
+  assert.deepEqual(parseTicketUpdate({ kind: 'answer' }).patch, { kind: 'answer' })
+  assert.match(parseTicketUpdate({ kind: 'question' }).error ?? '', /kind must be "answer"/)
+  assert.match(parseTicketUpdate({ kind: '' }).error ?? '', /kind/)
+})
+
+test('a ticket kind is stored, applied by an update, validated on read and survives a re-plan', () => {
+  const record = recordFrom(answerPlan)
+  assert.equal(record.tickets[0].kind, 'answer')
+  assert.equal(isOrchestrationRecord(JSON.parse(JSON.stringify(record))), true)
+  assert.equal(isOrchestrationRecord({ ...record, tickets: [{ ...record.tickets[0], kind: 'bogus' }] }), false)
+
+  const updated = applyTicketUpdate(record, 'i', { kind: 'answer' }, LATER).record!
+  assert.equal(updated.tickets[1].kind, 'answer')
+
+  // A re-plan that states the kind keeps it, and so does one that leaves it out.
+  const stated = applyPlan(record, planned(answerPlan), identity, LATER).record!
+  assert.equal(stated.tickets[0].kind, 'answer')
+  const omitted = applyPlan(
+    updated,
+    planned({
+      ...answerPlan,
+      tickets: [
+        { id: 'q', title: 'Renamed' },
+        { id: 'i', title: 'Build Y' }
+      ]
+    }),
+    identity,
+    LATER
+  ).record!
+  assert.deepEqual(
+    omitted.tickets.map(({ kind, title }) => ({ kind, title })),
+    [
+      { kind: 'answer', title: 'Renamed' },
+      { kind: 'answer', title: 'Build Y' }
+    ]
+  )
+})
+
+test('an answer ticket session starts without the implementation skill and under the slim contract', () => {
+  const worktree = { path: 'D:\\wt-q', branch: 'ticket/abc123/q' }
+  const scratch = 'D:\\project\\.toucan-scratch'
+  const [answer, implementation] = recordFrom(answerPlan).tickets
+
+  const prompt = ticketSessionPrompt(answer, worktree, '/implement', scratch)
+  assert.ok(prompt.startsWith('#q How does X work?\n\nExplain X.\n\n' + TICKET_CONTRACT_HEADING))
+  assert.equal(prompt.includes('/implement'), false)
+  assert.equal(prompt.endsWith(answerTicketContract(worktree, scratch)), true)
+
+  const contract = answerTicketContract(worktree, scratch)
+  assert.ok(contract.includes('D:\\wt-q'))
+  assert.match(contract, /change no files and commit nothing/i)
+  assert.match(contract, /final report/i)
+  assert.ok(contract.includes(TOOL_INTERRUPTION_RULE))
+  assert.ok(contract.includes(fileReferenceRule(scratch, ticketFolderName(worktree.branch))))
+  assert.ok(contract.includes(ownFilesRule(ticketFolderName(worktree.branch), scratch)))
+  assert.doesNotMatch(contract, /skill/i)
+  assert.doesNotMatch(contract, /commit your work|full test suite|lint|dev server|never push|pre-merge/i)
+
+  // An implementation ticket keeps today's prompt and contract.
+  assert.equal(
+    ticketSessionPrompt(implementation, worktree, '/implement', scratch),
+    `/implement #i Build Y\n\nDo Y.\n\n${ticketContract(worktree, scratch)}`
+  )
+  assert.match(ticketContract(worktree, scratch), /win over the skill above/)
+})
+
+test('the settings summary describes the answer-only variant too', () => {
+  assert.match(TICKET_CONTRACT_SUMMARY.answerTickets.join(' '), /without the skill/i)
 })
