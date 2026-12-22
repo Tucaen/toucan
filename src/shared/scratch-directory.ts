@@ -19,6 +19,13 @@ export const SCRATCH_DIRECTORY_NAME = '.toucan-scratch'
 export const SCRATCH_EXCLUDE_PATTERN = `/${SCRATCH_DIRECTORY_NAME}/`
 
 /**
+ * How long nothing in a session's own subfolder may have changed before the startup cleanup
+ * (`main/scratch-cleanup.ts`) looks at it: twice the longest gap measured between a
+ * session's last use of its folder and another session's.
+ */
+export const SCRATCH_RETENTION_DAYS = 14
+
+/**
  * A session's own subfolder of the scratch folder, in the platform's own path form. The folder is
  * shared by every session of the project, and a generic file name in it (or in the system temp
  * folder) is a collision waiting for the next session that picks the same one - a stale plan from

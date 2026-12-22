@@ -36,6 +36,12 @@ _Avoid_: timeout (nothing is stopped or failed)
 **Orchestration record**:
 Toucan's tracker-independent state for one orchestration: the task, and per ticket its blockers, route, session, attempts and merge status.
 
+**Scratch folder**:
+`.toucan-scratch` in a project's main checkout, ignored by git, where sessions save files for the human and their own helper files.
+
+**Session folder**:
+The subfolder of the scratch folder Toucan assigned to one session: `ticket-<scope>-<slug>` or `orchestrator-<node id>`. Only session folders are ever cleaned up by Toucan.
+
 **Difficulty tier**:
 Jev's verdict on how hard a ticket is (`low`, `medium`, `high`, `frontier`). Jev never sees models. Toucan's main process asks Jev for it directly.
 

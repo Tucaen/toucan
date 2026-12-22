@@ -20,6 +20,14 @@ The full tour of what Toucan does today. The [README](../README.md) has the shor
   ticket contract sits beside the skill. The files stay the source of truth, and an edit an agent
   makes shows up in an open panel. See the [orchestrator plan](plans/orchestrator-mode.md).
 
+- Clears old files of finished sessions. A minute after an installed Toucan starts, it looks through
+  each project's `.toucan-scratch` folder in the background and deletes files of ticket and
+  orchestrator sessions that are at least 14 days old and that no chat, orchestration record or
+  tracked file refers to. It leaves a folder alone while its session is open, its ticket is not
+  settled, a pinned question or answer is open, or a git checkout in it holds unpublished work.
+  Files directly in the folder and folders with other names are never touched. What was deleted
+  and what was kept, with the reason, is in `main.log`.
+
 - Guards every Claude and Codex session, whether chat, orchestrator or ticket, with a command
   guard: a per-session `PreToolUse` hook checks every Bash and PowerShell command against a list
   of dangerous patterns and blocks a match before it runs, showing the reason on the failed tool

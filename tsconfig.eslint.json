@@ -2,7 +2,7 @@
   "extends": "./tsconfig.web.json",
   "compilerOptions": {
     "composite": false,
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client", "electron-vite/node"]
   },
   "files": ["src/preload/index.d.ts"],
   "include": [

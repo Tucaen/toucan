@@ -65,6 +65,8 @@ import type { TicketCleanupRequest, TicketCleanupResult } from '../shared/orches
 import { createSetupCommandRunner } from './setup-command'
 import { installPushGuard } from './ticket-push-guard'
 import { ensureScratchDirectory } from './scratch-directory'
+import { scheduleScratchCleanup } from './scratch-cleanup-host'
+import createScratchCleanupThread from './scratch-cleanup-worker?nodeWorker'
 import { createTicketSpawner, type TicketSpawner } from './ticket-spawner'
 import { createWindowRequests, type WindowRequests } from './window-requests'
 import { createTicketSessionRequests } from './ticket-session-requests'
@@ -97,6 +99,7 @@ import { createTicketSkillScaffold } from './ticket-skill-scaffold'
 import { createTicketSteering } from './ticket-steering'
 import { createTicketChangeWatcher, type TicketChangeWatcher } from './ticket-watcher'
 import { createClaudeUsageReader } from './claude-usage'
+import { claudeConfigRoot } from './claude-config'
 import { claudeConversationTranscriptPath, createConversationHistory } from './conversation-history'
 import { createConversationTitleStore } from './conversation-title-store'
 import { createCodexRateLimitReader } from './codex-rate-limits'
@@ -1346,6 +1349,34 @@ void app.whenReady().then(async () => {
     guardWindowClose
   )
   void appUpdater.check()
+  // Old files of finished sessions are cleared from the projects' scratch folders in a worker thread.
+  // Installed builds only: a development build shares the user's data folder, and code still being
+  // worked on must not delete files that no git history holds.
+  const claudeHomes = [claudeConfigRoot(app.getPath('home')), join(app.getPath('home'), '.claude')]
+  const codexHomes = [codexHome, join(app.getPath('home'), '.codex')]
+  const stopScratchCleanup = app.isPackaged
+    ? scheduleScratchCleanup({
+        createThread: (task) => createScratchCleanupThread({ workerData: task }),
+        sources: {
+          transcripts: [
+            { provider: 'claude', directories: claudeHomes.map((home) => join(home, 'projects')) },
+            {
+              provider: 'codex',
+              directories: codexHomes.flatMap((home) => [join(home, 'sessions'), join(home, 'archived_sessions')])
+            }
+          ],
+          recordsDirectory: join(app.getPath('userData'), 'orchestrations'),
+          outcomesDirectory: sessionOutcomesDirectory,
+          files: [
+            join(app.getPath('userData'), 'prototype-workspace.json'),
+            join(app.getPath('userData'), 'session-messages.json')
+          ]
+        },
+        workspace: async () => (await workspace.load()).state,
+        liveSessions: () => agentManager.liveSessions(),
+        log: mainLog('scratch cleanup')
+      })
+    : (): void => undefined
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -1374,6 +1405,7 @@ void app.whenReady().then(async () => {
       })
       return
     }
+    stopScratchCleanup()
     manager.killAll()
     agentManager.killAll()
     void orchestratorEndpoint.close()
