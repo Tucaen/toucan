@@ -209,7 +209,7 @@ for (const provider of ['claude', 'codex'] as const) {
     assert.equal(wakes.length, 1)
     assert.match(
       wakes[0],
-      /#3 has shown no activity for 30 minutes \(session working, no background work pending\) - read status and outcome --ticket 3/
+      /#3 has shown no activity for 10 minutes \(session working, no background work pending\) - read status and outcome --ticket 3/
     )
     assert.match(wakes[0], /never kill or respawn/)
     // One wake per silence, however long it lasts.
@@ -221,8 +221,9 @@ for (const provider of ['claude', 'codex'] as const) {
 
 test('a long turn that keeps showing activity is never reported', async () => {
   const { toucan } = await started('3')
-  for (let hour = 0; hour < 8; hour += 1) {
-    await toucan.advance(29 * MINUTE)
+  // Each silence is just short of the threshold, and the turn runs on for several thresholds in all.
+  for (let step = 0; step < 20; step += 1) {
+    await toucan.advance(TICKET_STALL_MS - MINUTE)
     await toucan.raise('3', output)
   }
   assert.deepEqual(toucan.wakes(), [])
@@ -241,21 +242,21 @@ test('new activity rearms the wake, measured from that activity', async () => {
   await toucan.advance(TICKET_STALL_MS - MINUTE)
   assert.deepEqual(toucan.wakes(), [])
   await toucan.advance(2 * MINUTE)
-  assert.match(toucan.wakes()[0], /#3 has shown no activity for 30 minutes/)
+  assert.match(toucan.wakes()[0], /#3 has shown no activity for 10 minutes/)
 })
 
 test('a session announcing its settings is not activity', async () => {
   const { toucan } = await started('3')
-  await toucan.advance(20 * MINUTE)
+  await toucan.advance(TICKET_STALL_MS - MINUTE)
   await toucan.raise('3', { type: 'commands', commands: [] }, { type: 'efforts', efforts: null })
-  await toucan.advance(11 * MINUTE)
+  await toucan.advance(2 * MINUTE)
   assert.equal(toucan.wakes().length, 1)
 })
 
 test('background work wakes nobody until its later turn completes, exactly once', async () => {
   const { toucan } = await started('3')
   await toucan.raise('3', { type: 'status', status: 'working', backgroundTasks: 1 }, completePending, ready)
-  await toucan.advance(20 * MINUTE)
+  await toucan.advance(TICKET_STALL_MS - MINUTE)
   assert.deepEqual(toucan.wakes(), [])
   await toucan.raise('3', { type: 'status', status: 'ready', backgroundTasks: 0 }, working, output, complete, ready)
   await toucan.advance(5 * TICKET_STALL_MS)
@@ -289,7 +290,7 @@ test('a start that never comes up is reported', async () => {
   const toucan = home.launch()
   await toucan.spawnNode('3')
   await toucan.advance(TICKET_STALL_MS + MINUTE)
-  assert.match(toucan.wakes()[0], /#3 has shown no activity for 30 minutes \(session starting,/)
+  assert.match(toucan.wakes()[0], /#3 has shown no activity for 10 minutes \(session starting,/)
 })
 
 test('a session awaiting review is never reported, a quiet cycle of its own included', async () => {
@@ -337,7 +338,7 @@ test('a question, a permission prompt and a sign-in are waits on the human, not 
     await toucan.advance(TICKET_STALL_MS - MINUTE)
     assert.deepEqual(toucan.wakes(), [])
     await toucan.advance(2 * MINUTE)
-    assert.match(toucan.wakes()[0], /#3 has shown no activity for 30 minutes/)
+    assert.match(toucan.wakes()[0], /#3 has shown no activity for 10 minutes/)
   }
 })
 
@@ -400,26 +401,27 @@ test('a stopped orchestration is never woken; a paused one only for silence afte
 
 test('several silent tickets are reported independently, folded when they fall due together', async () => {
   const { toucan } = await started('3', '4', '5')
-  await toucan.advance(10 * MINUTE)
+  // #5 speaks a third of a threshold in, so #3 and #4 fall due a third before it does.
+  await toucan.advance(TICKET_STALL_MS / 3)
   await toucan.raise('5', output)
-  await toucan.advance(21 * MINUTE)
+  await toucan.advance(TICKET_STALL_MS * (2 / 3) + MINUTE)
   const wakes = toucan.wakes()
   assert.equal(wakes.length, 1)
   assert.match(wakes[0], /#3 has shown/)
   assert.match(wakes[0], /#4 has shown/)
   assert.doesNotMatch(wakes[0], /#5/)
-  await toucan.advance(10 * MINUTE)
+  await toucan.advance(TICKET_STALL_MS)
   assert.match(toucan.wakes()[0], /#5 has shown/)
 })
 
 test('time the machine slept is not silence', async () => {
   const { toucan } = await started('3')
-  await toucan.advance(10 * MINUTE)
+  await toucan.advance(TICKET_STALL_MS / 3)
   toucan.sleep(8 * 60 * MINUTE)
   await toucan.advance(TICKET_STALL_MS - MINUTE)
   assert.deepEqual(toucan.wakes(), [])
   await toucan.advance(2 * MINUTE)
-  assert.match(toucan.wakes()[0], /no activity for 30 minutes/)
+  assert.match(toucan.wakes()[0], /no activity for 10 minutes/)
 })
 
 test('a short sleep between two activities is not silence either', async () => {

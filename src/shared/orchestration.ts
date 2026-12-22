@@ -1941,7 +1941,7 @@ export type TicketWakeKind =
  * is woken about it, once. Every message, tool call and background-task change counts as activity,
  * so only silence is measured, never how long a turn takes.
  */
-export const TICKET_STALL_MS = 30 * 60_000
+export const TICKET_STALL_MS = 10 * 60_000
 
 /** How a spawn's start settled. Whether the orchestrator is woken with it is `startWakes`' answer. */
 export interface TicketStartWake {

@@ -162,7 +162,7 @@ orchestrator turns were woken by a normal start or by a turn that left backgroun
 1,011 of those called no tool. Neither wakes any more: `status` shows what a session came up with
 (`start`) and what it still has running (`backgroundTasks`). In their place one **stall wake** covers
 the session that then never reports back: a session that still owes its result and shows no activity
-for 30 minutes (`TICKET_STALL_MS`) is reported once. This reverses the choice made in Tucaen/toucan#42
+for 10 minutes (`TICKET_STALL_MS`) is reported once. This reverses the choice made in Tucaen/toucan#42
 to label the premature completion instead of holding it back; its reason, a dev server that would
 hide the turn's end forever, is what the stall wake answers.
 
