@@ -1,7 +1,18 @@
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { createZstdDecompress, gunzipSync } from 'node:zlib'
 import type { AgentProvider } from '../shared/agent-provider'
+import { errorMessage } from '../shared/text'
 import { scratchNameKey, type ScratchEntry } from './scratch-tree'
 
 /**
@@ -19,12 +30,14 @@ import { scratchNameKey, type ScratchEntry } from './scratch-tree'
 /** Read per step, and how much text after a folder's name can still belong to the path it starts. */
 const CHUNK_BYTES = 1024 * 1024
 const PATH_WINDOW = 4096
-/** Kept from the previous step so a folder name - or the `-worktrees` before it - is never cut in two. */
-const LOOKBEHIND = 128
+/** Kept from the previous step so a folder name, or the link or `-worktrees` it is part of, is never cut in two. */
+const LOOKBEHIND = 1024
 
 const FOLDER_NAME = /(?:ticket|orchestrator)-[0-9a-z-]+/gi
 /** `<project>-worktrees/ticket-...` is the ticket's worktree, which shares the scratch folder's name. */
 const WORKTREE_PREFIX = /-worktrees(?:[\\/]|%5c|%2f)+$/i
+/** The text before a folder's name when it is in the target of a Markdown link. */
+const LINK_TARGET = /\]\([^()\r\n]*$/
 const SEPARATORS = /^[\\/]+/
 /** Ends the literal part of a name nothing on disk matches: whitespace, quoting, or a placeholder. */
 const LITERAL_NAME = /^(?:(?!\.\.)[^\s"'`<>|*?\\/,;:()[\]{}$%=&\uFFFD…])*/u
@@ -32,7 +45,8 @@ const LITERAL_NAME = /^(?:(?!\.\.)[^\s"'`<>|*?\\/,;:()[\]{}$%=&\uFFFD…])*/u
 const PLACEHOLDER = /^(?:[*?[{$\uFFFD…]|%[0-9a-z]|<[a-z]|\.\.\.)/iu
 /** An encoded character of a name, which the decoded reading of the text answers for; `%03d` is a placeholder. */
 const ENCODED_CHARACTER = /^%(?!\d+d)[2-9a-f][0-9a-f]/i
-const NAME_CONTINUES = /^[-.]?[\p{L}\p{N}_]/u
+/** An underscore only counts with more of a name behind it: `_the frames_` is emphasis in Markdown. */
+const NAME_CONTINUES = /^[-.]?_*[\p{L}\p{N}]/u
 
 const decodeUnicodeEscapes = (text: string): string =>
   text.replace(/\\+u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
@@ -40,17 +54,28 @@ const decodeUnicodeEscapes = (text: string): string =>
 const decodePercent = (text: string): string =>
   text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll('%', ''), 'hex').toString('utf8'))
 
+/** `"\303\234bersicht.png"`, as git prints a name that is not ASCII. */
+const decodeOctal = (text: string): string =>
+  text.replace(/(?:\\+3[0-7]{2}(?:\\+2[0-7]{2})+)+/g, (run) =>
+    Buffer.from((run.match(/\d+/g) ?? []).map((byte) => parseInt(byte, 8))).toString('utf8')
+  )
+
 /** `before\ shot.png` in a shell command, `before\_shot.png` in Markdown. */
 const dropPunctuationEscapes = (text: string): string => text.replace(/\\+(?=[^\p{L}\p{N}\\/])/gu, '')
+
+/** A URL inside a URL is percent-encoded twice. */
+const DECODERS = [decodeUnicodeEscapes, decodeOctal, decodePercent, decodePercent, dropPunctuationEscapes]
 
 /** Every reading of one text: as written, and with each kind of escaping it may carry undone. */
 function readings(text: string): Set<string> {
   const found = new Set([text])
-  for (const decode of [decodeUnicodeEscapes, decodePercent, dropPunctuationEscapes]) {
+  for (const decode of DECODERS) {
     for (const reading of [...found]) found.add(decode(reading))
   }
   return new Set([...found].map(scratchNameKey))
 }
+
+const literalStart = (text: string): string => LITERAL_NAME.exec(text)?.[0] ?? ''
 
 /** Marks what `text`, the part of a path below `directory`, refers to. */
 function markBelow(directory: ScratchEntry, text: string, maybeEscape: boolean): void {
@@ -62,7 +87,8 @@ function markBelow(directory: ScratchEntry, text: string, maybeEscape: boolean):
     const rest = text.slice(length)
     const separator = SEPARATORS.exec(rest)?.[0]
     const whole = separator !== undefined || !NAME_CONTINUES.test(rest)
-    named ||= whole
+    // `run` in `run-*.log` is only where a pattern starts, even if there is a file of that name too.
+    named ||= whole && !PLACEHOLDER.test(rest.slice(literalStart(rest).length))
     for (const entry of matches) {
       if (!entry.children) entry.referenced = true
       else if (separator !== undefined) markBelow(entry, rest.slice(separator.length), isEscape(separator, rest))
@@ -78,7 +104,7 @@ function markBelow(directory: ScratchEntry, text: string, maybeEscape: boolean):
     return
   }
 
-  const literal = LITERAL_NAME.exec(text)?.[0] ?? ''
+  const literal = literalStart(text)
   if (ENCODED_CHARACTER.test(text.slice(literal.length))) return
   if (literal === '') {
     // The directory itself was named. For a session's own folder that says nothing: Toucan writes it
@@ -87,18 +113,15 @@ function markBelow(directory: ScratchEntry, text: string, maybeEscape: boolean):
     return
   }
   // No such name: a glob or template past its literal part, a shortened path, a name without its extension.
-  let started = false
   for (const [name, entries] of directory.children ?? []) {
-    if (!name.startsWith(literal)) continue
-    started = true
-    for (const entry of entries) entry.referenced = true
+    if (name.startsWith(literal)) for (const entry of entries) entry.referenced = true
   }
   // `...\frames\nNext line` in JSON: the "separator" was the start of an escape, so `frames` ended there.
-  if (!started && maybeEscape && !isSessionFolder) directory.referenced = true
+  if (maybeEscape && !isSessionFolder) directory.referenced = true
 }
 
 function isEscape(separator: string, rest: string): boolean {
-  return !separator.includes('/') && /^[abefnrtuvx0-9]/i.test(rest.slice(separator.length))
+  return separator.endsWith('\\') && /^[abefnrtuvx0-9]/i.test(rest.slice(separator.length))
 }
 
 /** The candidate folders by name key; two projects may each have a folder of one name. */
@@ -113,13 +136,18 @@ function createMentionScanner(folders: ScratchFolders, onFolder: (name: string) 
     while (!folders.has(name) && name.endsWith('-')) name = name.slice(0, -1)
     const roots = folders.get(name)
     if (!roots) return
-    if (WORKTREE_PREFIX.test(bytes.toString('latin1', Math.max(0, start - 24), start))) return
+    const before = bytes.toString('latin1', Math.max(0, start - LOOKBEHIND), start)
+    if (WORKTREE_PREFIX.test(before.slice(-24))) return
     onFolder(name)
     const from = start + name.length
     const window = bytes.toString('utf8', from, from + PATH_WINDOW)
     const line = window.split(/[\r\n\0]/, 1)[0] ?? ''
     // A path longer than the window is one whose end is unknown.
     const tail = line.length === window.length && bytes.length > from + PATH_WINDOW ? `${line}…` : line
+    // Toucan's own prompts name the folder in plain text; a link to it was made for someone to open.
+    if (/^[\\/]*(?:[)>\s"]|%2f\))/i.test(tail) && LINK_TARGET.test(before)) {
+      for (const root of roots) root.referenced = true
+    }
     for (const reading of readings(tail)) {
       const separator = SEPARATORS.exec(reading)?.[0]
       if (separator === undefined) continue
@@ -232,8 +260,8 @@ const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException |
 
 export interface ScratchReferenceSources {
   /**
-   * Where each provider keeps its transcripts, subagents and saved tool results included. More than
-   * one directory when the provider's home was relocated: the conversations from before stay behind.
+   * Where each provider keeps its transcripts, subagents and saved tool results included: first where
+   * it writes them now, then wherever else some may be, which need not exist.
    */
   transcripts: { provider: AgentProvider; directories: string[] }[]
   /** One orchestration record per file; read again as records by the selection. */
@@ -249,7 +277,18 @@ interface SourceFile {
   mtimeMs: number
 }
 
-/** Every file under `directory`, or null when it does not exist. Anything else unreadable throws. */
+/** Whether there is nothing at `path`. A link whose target is out of reach is something that cannot be read. */
+function isAbsent(path: string, error: unknown): boolean {
+  if (!isMissing(error)) return false
+  try {
+    lstatSync(path)
+    return false
+  } catch (linkError) {
+    return isMissing(linkError)
+  }
+}
+
+/** Lists every file under `directory`; false when it does not exist. Anything else unreadable throws. */
 function listFiles(directory: string, found: Map<string, SourceFile>, visited = new Set<string>()): boolean {
   let names: string[]
   try {
@@ -258,7 +297,7 @@ function listFiles(directory: string, found: Map<string, SourceFile>, visited = 
     visited.add(real)
     names = readdirSync(directory)
   } catch (error) {
-    if (isMissing(error)) return false
+    if (isAbsent(directory, error)) return false
     throw error
   }
   for (const name of names) {
@@ -270,7 +309,7 @@ function listFiles(directory: string, found: Map<string, SourceFile>, visited = 
       else if (info.isFile()) found.set(path, { size: info.size, mtimeMs: info.mtimeMs })
     } catch (error) {
       // Gone since the listing: Codex just compressed it, and the next `refresh` lists the result.
-      if (!isMissing(error)) throw error
+      if (!isAbsent(path, error)) throw error
     }
   }
   return true
@@ -313,7 +352,7 @@ export function createScratchReferences(folders: ScratchFolders, sources: Scratc
     for (const { provider, directories } of sources.transcripts) {
       const transcripts = new Map<string, SourceFile>()
       const present = directories.map((directory) => listFiles(directory, transcripts))
-      if (!present.includes(true)) assertUnused(provider, records)
+      if (!present[0]) assertUnused(provider, records)
       for (const [path, info] of transcripts) {
         listed.set(path, info)
         for (const [id] of path.matchAll(UUID)) {
@@ -327,7 +366,7 @@ export function createScratchReferences(folders: ScratchFolders, sources: Scratc
         const { size, mtimeMs } = statSync(path)
         listed.set(path, { size, mtimeMs })
       } catch (error) {
-        if (!isMissing(error)) throw error
+        if (!isAbsent(path, error)) throw error
       }
     }
     return listed
@@ -346,7 +385,7 @@ export function createScratchReferences(folders: ScratchFolders, sources: Scratc
           await feedFile(path, scan)
         } catch (error) {
           if (isMissing(error)) continue
-          throw new Error(`${path} could not be read: ${(error as Error).message}`, { cause: error })
+          throw new Error(`${path} could not be read: ${errorMessage(error)}`, { cause: error })
         }
         scanned.set(path, info)
       }

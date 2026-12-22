@@ -1,5 +1,7 @@
-import type { WorkspaceState } from '../shared/workspace'
+import { join } from 'node:path'
 import { errorMessage } from '../shared/text'
+import type { WorkspaceState } from '../shared/workspace'
+import { claudeConfigRoot } from './claude-config'
 import type { ScratchCleanupMessage, ScratchCleanupTask, ScratchSessionsAnswer } from './scratch-cleanup-worker'
 import type { ScratchReferenceSources } from './scratch-references'
 import type { ScratchSession } from './scratch-selection'
@@ -23,12 +25,40 @@ export interface ScratchCleanupOptions {
   delayMs?: number
 }
 
+/**
+ * Every place the providers keep transcripts. A relocated home does not take the older
+ * conversations along, so the default one is read as well.
+ */
+export function transcriptDirectories(
+  homeDirectory: string,
+  environment: NodeJS.ProcessEnv
+): ScratchReferenceSources['transcripts'] {
+  const defaultCodexHome = join(homeDirectory, '.codex')
+  const homes = (configured: string, standard: string): string[] => [...new Set([configured, standard])]
+  return [
+    {
+      provider: 'claude',
+      directories: homes(claudeConfigRoot(homeDirectory, environment), join(homeDirectory, '.claude')).map((home) =>
+        join(home, 'projects')
+      )
+    },
+    {
+      provider: 'codex',
+      directories: homes(environment.CODEX_HOME ?? defaultCodexHome, defaultCodexHome).flatMap((home) => [
+        join(home, 'sessions'),
+        join(home, 'archived_sessions')
+      ])
+    }
+  ]
+}
+
 /** Long enough for the window, its restored sessions and the first provider reads to be through. */
 const START_DELAY_MS = 60_000
 
 /**
  * Every session that runs or may be resumed from its place on a canvas. A ticket session's
  * orchestrator is named by its link as well: its own node can be a later one.
+ * @internal exported for tests
  */
 export function openScratchSessions(state: WorkspaceState, live: readonly ScratchSession[]): ScratchSession[] {
   return [

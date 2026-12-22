@@ -283,6 +283,16 @@ describe('folders skipped as a whole', () => {
       git(project, 'checkout', '-f', 'main')
       assertSkipped(await run(), /tracked file/)
       git(project, 'branch', '-D', 'other')
+      const worktree = join(root, 'linked')
+      git(project, 'worktree', 'add', '--detach', worktree)
+      writeFileSync(join(worktree, 'README.md'), `see ${TICKET}`)
+      assertSkipped(await run(), /tracked file/)
+      git(project, 'worktree', 'remove', '--force', worktree)
+      for (const encode of [(text: Buffer) => text, (text: Buffer) => text.swap16()]) {
+        writeFileSync(readme, encode(Buffer.from(`\uFEFFsee ${TICKET}\\a.png\r\n`, 'utf16le')))
+        assertSkipped(await run(), /tracked file/)
+      }
+      git(project, 'checkout', '-f', 'main')
       assert.equal((await run()).deletedFiles, 1)
     },
     GIT_FIXTURE_TIMEOUT
@@ -347,6 +357,18 @@ describe(
       git(checkout, 'checkout', '-b', 'side')
       git(checkout, 'add', '.')
       git(checkout, 'commit', '-m', 'local')
+      git(checkout, 'checkout', 'main')
+      assertSkipped(await run(), /unpushed commits/)
+    })
+
+    test('keeps the folder with work git does not show: hidden edits, commits on no branch', async () => {
+      for (const flag of ['skip-worktree', 'assume-unchanged']) {
+        git(checkout, 'update-index', `--${flag}`, 'README.md')
+        assertSkipped(await run(), /cannot be determined/)
+        git(checkout, 'update-index', `--no-${flag}`, 'README.md')
+      }
+      git(checkout, 'checkout', '--detach')
+      git(checkout, 'commit', '--allow-empty', '-m', 'on no branch')
       git(checkout, 'checkout', 'main')
       assertSkipped(await run(), /unpushed commits/)
     })

@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { gzipSync, zstdCompressSync } from 'node:zlib'
@@ -82,6 +82,8 @@ describe('the forms a file is referred to in', () => {
     ['JSON inside JSON', JSON.stringify(JSON.stringify({ text: `${windows('notes.md')}\nnext` })), 'notes.md'],
     ['JSON with escaped umlauts', `.toucan-scratch/${FOLDER}/\\u00dcbersicht.png`, 'Übersicht.png'],
     ['a relative path', `.toucan-scratch/${FOLDER}/render.py`, 'render.py'],
+    ['a URL inside a URL', `?u=${encodeURIComponent(fileUrlOf(windows('before shot.png')))}`, 'before shot.png'],
+    ['a name as git quotes it', `".toucan-scratch/${FOLDER}/\\303\\234bersicht.png"`, 'Übersicht.png'],
     ['another case', windows('NOTES.MD').toUpperCase(), 'notes.md'],
     ['shell-escaped spaces', `.toucan-scratch/${FOLDER}/before\\ shot.png`, 'before shot.png'],
     ['a name without its extension', `.toucan-scratch/${FOLDER}/render`, 'render.py'],
@@ -99,9 +101,34 @@ describe('the forms a file is referred to in', () => {
       `${windows('frames')} and more`,
       `.toucan-scratch/${FOLDER}/frames/`,
       `.toucan-scratch/${FOLDER}/frames`,
-      JSON.stringify(`${windows('frames')}\nnext`)
+      JSON.stringify(`${windows('frames')}\nnext`),
+      JSON.stringify(`${windows('frames')}\n\nnext`),
+      ...['\n', '\n\n', '\r\n', '\t'].flatMap((space) => {
+        const text = JSON.stringify(`.toucan-scratch/${FOLDER}/frames/${space}Next`)
+        return [text, JSON.stringify(text)]
+      }),
+      JSON.stringify(`[all](${fileUrlOf(windows('frames'))}/)\nNext`),
+      `_see .toucan-scratch/${FOLDER}/frames_ now`
     ]) {
       assert.deepEqual(await keptBy(text), below, text)
+    }
+  })
+
+  test('a pattern is one even where its beginning is the name of a file or directory', async () => {
+    const run = ['run', 'run-1.log', 'run.2.log', 'run_3.log']
+    for (const file of [...run, 'shots/a.png', 'shots-after/a.png']) put(inFolder(file))
+    for (const rest of ['run*.log', 'run-*.log', 'run_%d.log', 'run.{1,2}.log', 'run…', 'run_$i.log', 'run?2.log']) {
+      const names = await keptBy(`.toucan-scratch/${FOLDER}/${rest}`)
+      const prefix = /^run[-_.]?/.exec(rest)![0]
+      for (const name of run) if (name.startsWith(prefix)) assert.ok(names.includes(name), `${rest}: ${name}`)
+    }
+    assert.deepEqual(await keptBy(`.toucan-scratch/${FOLDER}/shots*/a.png`), ['shots-after/a.png', 'shots/a.png'])
+  })
+
+  test('a link to the session folder itself keeps all of it', async () => {
+    for (const end of ['', '/']) {
+      const link = `[results](${fileUrlOf(windows('')).replace(/\/$/, '')}${end})`
+      assert.equal((await keptBy(JSON.stringify(`${link}\nNext`))).length, FILES.length, link)
     }
   })
 
@@ -197,11 +224,27 @@ describe('reading the sources', () => {
     await refresh()
     put(join(sources.outcomesDirectory, 'one.md'), '---\nprovider: claude\n---\n')
     await assert.rejects(refresh, /claude transcripts were not found/)
+    // A relocated home that is out of reach is not made up for by what was left in the old one.
+    const old = join(root, 'old')
+    mkdirSync(old)
+    sources.transcripts[0]!.directories.push(old)
+    await assert.rejects(refresh, /claude transcripts were not found/)
     mkdirSync(transcripts, { recursive: true })
     await refresh()
     rmSync(sources.outcomesDirectory, { recursive: true })
     await assert.rejects(refresh, /outcome records were not found/)
   })
+})
+
+test('a link among the transcripts whose target is out of reach is a source that was not read', async () => {
+  mkdirSync(transcripts, { recursive: true })
+  const target = join(root, 'offline')
+  mkdirSync(target)
+  symlinkSync(target, join(transcripts, 'moved'), 'junction')
+  const refresh = (): Promise<void> => createScratchReferences(new Map(), sources).refresh()
+  await refresh()
+  rmSync(target, { recursive: true })
+  await assert.rejects(refresh, /ENOENT/)
 })
 
 test('zstd frames are told apart whatever their header carries', () => {

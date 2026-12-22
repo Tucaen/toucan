@@ -1,9 +1,11 @@
 import { strict as assert } from 'node:assert'
 import { EventEmitter } from 'node:events'
+import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import {
   openScratchSessions,
   scheduleScratchCleanup,
+  transcriptDirectories,
   type ScratchCleanupOptions,
   type ScratchCleanupThread
 } from '../src/main/scratch-cleanup-host'
@@ -120,4 +122,21 @@ test('a ticket session on the canvas keeps its orchestrator open too', () => {
     { nodeId: 'n1' },
     { nodeId: 'orchestrator', conversationId: 'c2' }
   ])
+})
+
+test('transcripts are read from a relocated home and from the one before it', () => {
+  const at = (...parts: string[]): string => join('home', ...parts)
+  const standard = [
+    { provider: 'claude', directories: [at('.claude', 'projects')] },
+    { provider: 'codex', directories: [at('.codex', 'sessions'), at('.codex', 'archived_sessions')] }
+  ]
+  assert.deepEqual(transcriptDirectories('home', {}), standard)
+  const moved = transcriptDirectories('home', { CLAUDE_CONFIG_DIR: 'c', CODEX_HOME: 'x' })
+  assert.deepEqual(
+    moved.map(({ directories }) => directories),
+    [
+      [join('c', 'projects'), ...standard[0]!.directories],
+      [join('x', 'sessions'), join('x', 'archived_sessions'), ...standard[1]!.directories]
+    ]
+  )
 })

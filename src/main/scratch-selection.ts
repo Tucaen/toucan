@@ -50,13 +50,20 @@ export interface ScratchFolder {
   root: ScratchEntry
 }
 
+/** A session folder left alone as a whole. */
+export interface SkippedFolder {
+  name: string
+  reason: string
+}
+
+export const CHANGED_RECENTLY = `it changed in the last ${SCRATCH_RETENTION_DAYS} days`
+
 export interface ScratchProjectSelection {
   projectPath: string
   scratchPath: string
   /** Folders whose unreferenced files may go. */
   folders: ScratchFolder[]
-  /** Session folders left alone as a whole, and why. */
-  skipped: { name: string; reason: string }[]
+  skipped: SkippedFolder[]
   /** Set when nothing may be deleted in this project in this run; `folders` is empty then. */
   failure?: string
 }
@@ -79,8 +86,12 @@ export function deletableFiles(folder: ScratchFolder): ScratchEntry[] {
 }
 
 const GIT_TIMEOUT_MS = 120_000
-/** Any session folder's name, for `git grep`: one pattern is searched many times faster than all names. */
-const FOLDER_NAME_PATTERN = '(ticket|orchestrator)-[0-9a-z-]+'
+const utf16 = (word: string): string => [...word].join('\\x00')
+/**
+ * Any session folder's name, for `git grep`, in UTF-8 or UTF-16: one pattern is searched many times
+ * faster than all names, and as a Perl one several times faster than as an extended one.
+ */
+const FOLDER_NAME_PATTERN = `(?:ticket|orchestrator)-[0-9a-z-]+|(?:${utf16('ticket-')}|${utf16('orchestrator-')})(?:\\x00[0-9a-z-])+`
 
 /** Every record, or a rejection: a record that cannot be read may be the one that protects a folder. */
 function readRecords(directory: string): OrchestrationRecord[] {
@@ -214,22 +225,27 @@ async function unpublishedWork(directory: string, runGit: GitRunner): Promise<st
   const status = await git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
   if (status.code !== 0) return unknown
   if (status.stdout.trim() !== '') return `the git checkout ${directory} has uncommitted work`
+  // Files git was told not to look at: an edit to one of them shows in no status.
+  const flags = await git('ls-files', '-v')
+  if (flags.code !== 0 || /^(?:[a-z]|S) /m.test(flags.stdout)) return unknown
   const stash = await git('rev-parse', '--verify', '--quiet', 'refs/stash')
   if (stash.code === 0) return `the git checkout ${directory} has stashed work`
   if (stash.code !== 1) return unknown
-  const unpushed = await git('rev-list', '--max-count=1', 'HEAD', '--branches', '--tags', '--not', '--remotes')
+  // The reflog has the commits made without a branch and left again.
+  const tips = ['HEAD', '--branches', '--tags', '--reflog']
+  const unpushed = await git('rev-list', '--max-count=1', ...tips, '--not', '--remotes')
   if (unpushed.code !== 0) return unknown
   if (unpushed.stdout.trim() !== '') return `the git checkout ${directory} has unpushed commits`
   return undefined
 }
 
 /**
- * Which of `names` the project's tracked files mention: as they are on disk, as they are staged, and
- * on every local branch that is not merged into the current one. Rejects unless all were searched.
+ * Which of `names` the project's tracked files mention: as they are staged, as they are on disk
+ * in every worktree, and on every local branch that is not merged. Rejects unless all were searched.
  */
 async function namedInTrackedFiles(projectPath: string, names: string[], runGit: GitRunner): Promise<Set<string>> {
-  const git = async (args: string[], accept: number[]): Promise<string> => {
-    const result = await runGit(['-c', 'core.fsmonitor=false', ...args], projectPath, { timeoutMs: GIT_TIMEOUT_MS })
+  const git = async (args: string[], accept: number[], cwd = projectPath): Promise<string> => {
+    const result = await runGit(['-c', 'core.fsmonitor=false', ...args], cwd, { timeoutMs: GIT_TIMEOUT_MS })
     // `git grep` skips a file it cannot open and still answers 0 or 1; it only says so.
     if (!accept.includes(result.code) || /^(?:error|fatal):/m.test(result.stderr)) {
       throw new Error(`its tracked files could not be searched: ${result.stderr.trim() || `git ${args[0]} failed`}`)
@@ -240,15 +256,22 @@ async function namedInTrackedFiles(projectPath: string, names: string[], runGit:
   const branches = (await git(['for-each-ref', '--no-merged=HEAD', '--format=%(refname)', 'refs/heads'], [0]))
     .split(/\r?\n/)
     .filter(Boolean)
-  const search = ['grep', '--threads=2', '-a', '-h', '-o', '-i', '-E']
+  const worktrees = (await git(['worktree', 'list', '--porcelain'], [0]))
+    .split(/\r?\n\r?\n/)
+    .slice(1)
+    .filter((worktree) => !/^(?:bare|prunable)\b/m.test(worktree))
+    .flatMap((worktree) => /^worktree (.+)$/m.exec(worktree)?.[1]?.trim() ?? [])
   const found = new Set<string>()
-  for (const [option, tree] of [[[], []], [['--cached'], []], ...branches.map((branch) => [[], [branch]])]) {
+  const search = async (cwd: string, option: string[], tree: string[]): Promise<void> => {
+    const flags = ['--threads=2', '-a', '-h', '-o', '-i', '-P', ...option, '-e', FOLDER_NAME_PATTERN]
+    const args = ['grep', ...flags, ...tree, '--', ':/']
+    const text = (await git(args, [0, 1], cwd)).replaceAll('\0', '').toLowerCase()
     // Compared by content, since a name can end in a hyphen that belongs to the sentence after it.
-    const text = (
-      await git([...search, ...option, '-e', FOLDER_NAME_PATTERN, ...tree, '--', ':/'], [0, 1])
-    ).toLowerCase()
     for (const name of names) if (text.includes(name)) found.add(name)
   }
+  await search(projectPath, ['--cached'], [])
+  for (const checkout of [projectPath, ...worktrees]) await search(checkout, [], [])
+  for (const branch of branches) await search(projectPath, [], [branch])
   return found
 }
 
@@ -265,7 +288,7 @@ function scratchRoot(projectPath: string): string | null {
   return realpathSync.native(path)
 }
 
-/** Steps 1 and 2: the session folders of one project that are old enough, idle and free of git work. */
+/** Fills in the session folders of one project that are old enough, idle and free of git work, and the others with why not. */
 async function candidateFolders(
   project: ScratchProjectSelection,
   knowledge: Knowledge,
@@ -285,7 +308,7 @@ async function candidateFolders(
     try {
       const tree = readScratchTree(path, cutoff)
       if (tree === 'recent') {
-        skip(`it changed in the last ${SCRATCH_RETENTION_DAYS} days`)
+        skip(CHANGED_RECENTLY)
         continue
       }
       let blocked = tree.unknownRepository

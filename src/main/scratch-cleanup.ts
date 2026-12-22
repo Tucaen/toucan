@@ -1,13 +1,14 @@
 import { lstatSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { SCRATCH_RETENTION_DAYS } from '../shared/scratch-directory'
 import { errorMessage } from '../shared/text'
 import {
+  CHANGED_RECENTLY,
   deletableFiles,
   selectScratchCleanup,
   type ScratchFolder,
   type ScratchSelection,
-  type ScratchSelectionOptions
+  type ScratchSelectionOptions,
+  type SkippedFolder
 } from './scratch-selection'
 import { isReferenced, readScratchTree, scratchEntries, type ScratchEntry } from './scratch-tree'
 
@@ -23,7 +24,7 @@ export interface ScratchCleanupReport {
   deletedFiles: number
   deletedBytes: number
   cleaned: { name: string; files: number; bytes: number }[]
-  skipped: { name: string; reason: string }[]
+  skipped: SkippedFolder[]
   /** Files meant to go that could not be deleted: locked, changed or moved meanwhile. */
   left: number
   /** Why the project was given up, before anything was deleted or part-way. */
@@ -76,7 +77,7 @@ async function cleanFolder(
     let checkedAt = Date.now()
     try {
       if (readScratchTree(folder.path, selection.cutoff) === 'recent') {
-        return skip(`it changed in the last ${SCRATCH_RETENTION_DAYS} days`)
+        return skip(CHANGED_RECENTLY)
       }
     } catch (error) {
       return skip(`it could not be read: ${errorMessage(error)}`)

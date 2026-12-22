@@ -65,7 +65,7 @@ import type { TicketCleanupRequest, TicketCleanupResult } from '../shared/orches
 import { createSetupCommandRunner } from './setup-command'
 import { installPushGuard } from './ticket-push-guard'
 import { ensureScratchDirectory } from './scratch-directory'
-import { scheduleScratchCleanup } from './scratch-cleanup-host'
+import { scheduleScratchCleanup, transcriptDirectories } from './scratch-cleanup-host'
 import createScratchCleanupThread from './scratch-cleanup-worker?nodeWorker'
 import { createTicketSpawner, type TicketSpawner } from './ticket-spawner'
 import { createWindowRequests, type WindowRequests } from './window-requests'
@@ -99,7 +99,6 @@ import { createTicketSkillScaffold } from './ticket-skill-scaffold'
 import { createTicketSteering } from './ticket-steering'
 import { createTicketChangeWatcher, type TicketChangeWatcher } from './ticket-watcher'
 import { createClaudeUsageReader } from './claude-usage'
-import { claudeConfigRoot } from './claude-config'
 import { claudeConversationTranscriptPath, createConversationHistory } from './conversation-history'
 import { createConversationTitleStore } from './conversation-title-store'
 import { createCodexRateLimitReader } from './codex-rate-limits'
@@ -379,7 +378,8 @@ void app.whenReady().then(async () => {
     path: join(app.getPath('userData'), 'agent-model-efforts.json'),
     log: mainLog('agent efforts')
   })
-  const workspace = createWorkspaceStore(join(app.getPath('userData'), 'prototype-workspace.json'))
+  const workspacePath = join(app.getPath('userData'), 'prototype-workspace.json')
+  const workspace = createWorkspaceStore(workspacePath)
   // A file node may read anywhere inside a registered project or one of its worktrees and nowhere
   // else. The roots come from the snapshot per call, so a project added a moment ago is readable
   // and one removed a moment ago is not - fail closed.
@@ -476,8 +476,9 @@ void app.whenReady().then(async () => {
   // The orchestrator's local endpoint and its records (docs/plans/orchestrator-mode.md): one record
   // per orchestrator conversation, and a 127.0.0.1 listener that exists only while an orchestrator
   // session holds a token.
+  const orchestrationsDirectory = join(app.getPath('userData'), 'orchestrations')
   const orchestrationRecords = createOrchestrationStore({
-    directory: join(app.getPath('userData'), 'orchestrations'),
+    directory: orchestrationsDirectory,
     log: mainLog('orchestrations')
   })
   // Which conversations are orchestrators' (Tucaen/toucan#1): what History and a restored canvas
@@ -728,9 +729,10 @@ void app.whenReady().then(async () => {
   // Sibling-session messaging (#2): a session asks another chat of its project a question through
   // its CLI, and the answer wakes it later. The messenger decides delivery from the broker's live
   // state; the endpoint's per-node token tells it which session is calling.
+  const sessionMessagesPath = join(app.getPath('userData'), 'session-messages.json')
   const sessionMessenger = createSessionMessenger({
     store: createSessionMessageStore({
-      path: join(app.getPath('userData'), 'session-messages.json'),
+      path: sessionMessagesPath,
       log: mainLog('session messaging')
     }),
     settings: createSessionMessagingSettingsReader({
@@ -1352,25 +1354,14 @@ void app.whenReady().then(async () => {
   // Old files of finished sessions are cleared from the projects' scratch folders in a worker thread.
   // Installed builds only: a development build shares the user's data folder, and code still being
   // worked on must not delete files that no git history holds.
-  const claudeHomes = [claudeConfigRoot(app.getPath('home')), join(app.getPath('home'), '.claude')]
-  const codexHomes = [codexHome, join(app.getPath('home'), '.codex')]
   const stopScratchCleanup = app.isPackaged
     ? scheduleScratchCleanup({
         createThread: (task) => createScratchCleanupThread({ workerData: task }),
         sources: {
-          transcripts: [
-            { provider: 'claude', directories: claudeHomes.map((home) => join(home, 'projects')) },
-            {
-              provider: 'codex',
-              directories: codexHomes.flatMap((home) => [join(home, 'sessions'), join(home, 'archived_sessions')])
-            }
-          ],
-          recordsDirectory: join(app.getPath('userData'), 'orchestrations'),
+          transcripts: transcriptDirectories(app.getPath('home'), process.env),
+          recordsDirectory: orchestrationsDirectory,
           outcomesDirectory: sessionOutcomesDirectory,
-          files: [
-            join(app.getPath('userData'), 'prototype-workspace.json'),
-            join(app.getPath('userData'), 'session-messages.json')
-          ]
+          files: [workspacePath, sessionMessagesPath]
         },
         workspace: async () => (await workspace.load()).state,
         liveSessions: () => agentManager.liveSessions(),
