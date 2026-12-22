@@ -157,6 +157,15 @@ prompt** through `promptWhenIdle` whenever a ticket session completes, fails or 
 something ("#12 completed, 4 files, outcome record <path>"). Toucan owns the turn, so the node
 shows real working state, and this carries over to other providers unchanged.
 
+Only what the orchestrator can act on wakes it. Over 65 measured orchestrations, 1,157 of 2,876
+orchestrator turns were woken by a normal start or by a turn that left background work running, and
+1,011 of those called no tool. Neither wakes any more: `status` shows what a session came up with
+(`start`) and what it still has running (`backgroundTasks`). In their place one **stall wake** covers
+the session that then never reports back: a session that still owes its result and shows no activity
+for 30 minutes (`TICKET_STALL_MS`) is reported once. This reverses the choice made in Tucaen/toucan#42
+to label the premature completion instead of holding it back; its reason, a dev server that would
+hide the turn's end forever, is what the stall wake answers.
+
 ### Merging
 
 - The target is the branch the orchestrator was launched on. The orchestrator refuses to start

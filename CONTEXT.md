@@ -26,6 +26,13 @@ The rules appended to every ticket session's prompt after the implementation ski
 **Answer-only ticket**:
 A ticket that only asks a question. Its session answers in its final report and commits nothing; the orchestrator records it `answered`, which Toucan accepts only when Git shows nothing to merge, and cleans it up like a merged ticket. A follow-up question is a new ticket carrying the previous answer.
 
+**Wake**:
+A follow-up prompt Toucan starts an orchestrator's turn with, because something happened that it can act on: a ticket session completed, failed, was cancelled or waits on an answer, a start failed or came up on another model or effort than requested, or pacing, Continue and resolved questions. A normal start and a turn that left background work running are not wakes; `status` shows them.
+
+**Stall wake**:
+The wake for something that did not happen: a ticket session that still owes its result has shown no activity for about 30 minutes. Sent once per silence, never while the session waits on the human, a usage limit or review.
+_Avoid_: timeout (nothing is stopped or failed)
+
 **Orchestration record**:
 Toucan's tracker-independent state for one orchestration: the task, and per ticket its blockers, route, session, attempts and merge status.
 

@@ -105,8 +105,8 @@ When Jev is unavailable (no `TYPESAFE_API_KEY`, a timeout, an error), `route` ex
 - With only `--ticket`, the session runs on the ticket's recorded route, which is the usual case after `route` or `escalate`. If the picker has dropped the recorded model since, it is resolved again. `--tier` resolves that tier through the mapping instead and records it as your own route. `--model` and `--effort` bypass the mapping entirely. `--effort` overrides a resolved effort. A ticket with no route and neither flag is refused, without counting a spawn.
 - The reply's `route` is what was recorded; `warnings` includes any model fallback.
 - The session's first prompt is the configured implementation skill (default `/implement`) with the ticket, then the ticket contract. A `kind: "answer"` ticket gets no skill: its prompt is the ticket, then a slim answer-only contract (worktree, change and commit nothing, the answer with files and lines as the final report, plus the interrupted-tool-call, file-link and own-files rules).
-- Toucan creates a worktree on a fresh `ticket/<scope>/<id>` branch from `targetBranch` (a retry gets `ticket/<scope>/<id>-2`, and so on; the folder is `ticket-<scope>-<id>`), records the attempt and answers within seconds: `state` is `starting`, `attempt` the one-based position in the ticket's `runs`, and `session` the attempt's `worktreePath` and `branch`. Then it runs the project's setup command there (up to 15 minutes) and opens the session on the canvas with the ticket as its first prompt. End your turn and wait for the [wake](#spawn-pending); never wait for the start inside a command.
-- The model and effort the running session reports come with the `started` wake, and `status` shows the session once it is up. When they differ from what you asked for, the wake says so: treat the session as running on the reported values.
+- Toucan creates a worktree on a fresh `ticket/<scope>/<id>` branch from `targetBranch` (a retry gets `ticket/<scope>/<id>-2`, and so on; the folder is `ticket-<scope>-<id>`), records the attempt and answers within seconds: `state` is `starting`, `attempt` the one-based position in the ticket's `runs`, and `session` the attempt's `worktreePath` and `branch`. Then it runs the project's setup command there (up to 15 minutes) and opens the session on the canvas with the ticket as its first prompt. End your turn (see [Spawn pending](#spawn-pending)); never wait for the start inside a command.
+- No wake follows a normal start. Once the session is up, `status` shows it, and its `start` holds the model, effort and warnings it came up with. Only when the model or effort differs from what you asked for does Toucan wake you: treat the session as running on the reported values.
 - Orchestrations are provider-homogeneous: the ticket session runs on your own provider, so a Claude orchestrator spawns Claude sessions and a Codex orchestrator Codex sessions, each routed through that provider's own tier mapping. `--provider` may only name your own provider, and `--project` only the orchestrator's own project.
 - Ticket sessions commit to their branch and cannot push: a hook refuses it. Land each branch in `targetBranch` with `merge`.
 - An orchestration has a spawn budget of 20 per checkpoint. Each call counts before anything is created, so failed spawns, retries and escalations count too. At the budget, spawn is refused with `{ ok: false, budgetReached: true, error }` (HTTP 429, no `deferred`): it is a checkpoint, not a failure and not the end of the orchestration. The node shows it as waiting on the human with **Continue (+20)**. End your turn and do not retry, poll or sleep: when the human presses Continue, Toucan raises the budget by another 20 for this same orchestration and wakes you (a `[Toucan: user pressed Continue (+20)]` message); then reread `status` and `plan show` and retry the refused spawn. Never tell the user to start a new orchestrator or migrate your context.
@@ -121,7 +121,7 @@ When Jev is unavailable (no `TYPESAFE_API_KEY`, a timeout, an error), `route` ex
 Every `spawn` that answers `ok: true` is a pending start: the attempt is recorded, and its setup and session start are still running.
 
 - The ticket keeps the attempt, and its `runs` entry is `starting`. `status` shows the ticket as `starting` until the session reports in, or `not running` when a Toucan restart interrupted its start.
-- Do not spawn it again: a second `spawn` is refused as a [duplicate](#duplicate-spawns). End your turn. Toucan wakes you with `started` when the session is up, or `start-failed` with the reason and what was cleaned up; a failed start is unlinked and the ticket may then be spawned again.
+- Do not spawn it again: a second `spawn` is refused as a [duplicate](#duplicate-spawns). End your turn. A normal start wakes nobody: the next wake for the ticket is its session's result or question. Toucan wakes you at once with `start-failed` (the reason and what was cleaned up; a failed start is unlinked and the ticket may then be spawned again) or when the session came up on another model or effort than you asked for, and with a [no-activity wake](#being-woken) when a start hangs.
 - A session the canvas shows is waited for however long it takes to come up. A start the canvas has not shown a session for within `startTimeoutSeconds` (10 to 3600, default 300; any progress restarts it) fails. Set it in the provider's entry of the orchestration configuration, in the user file or the project file; the project file wins. Do not lengthen it per call; report a start that keeps timing out to the human.
 
 ### Duplicate spawns
@@ -154,25 +154,23 @@ Settle each one of two ways:
 
 ## Being woken
 
-Never wait for a ticket session inside a tool call - a ticket can take an hour. End your turn after spawning. Toucan sends you a follow-up message whenever one of your ticket sessions completes, fails, is cancelled, asks a question or waits on a tool-permission prompt, one line per event:
+Never wait for a ticket session inside a tool call - a ticket can take an hour. End your turn after spawning. Toucan sends you a follow-up message whenever one of your ticket sessions completes, fails, is cancelled, asks a question or waits on a tool-permission prompt, and when a start fails or a session goes silent, one line per event:
 
 ```
 [Toucan: your ticket sessions reported in]
 - #12 completed - 4 files - outcome record C:\...\session-outcomes\toucan--12-spawn--1a2b3c4d.md
 - #13 asks a question - read it with status, answer it with followup --ticket 13 --text <answer>
-- #14 completed (background work pending: 1 task) - 2 files - outcome record C:\...\session-outcomes\toucan--14-spawn--5e6f7a8b.md
-```
-
-`completed (background work pending: N tasks)` means the turn ended with background work it started still running - a backgrounded shell or subagent. That work's result arrives in a further turn, which wakes you again; until then the outcome record is not final.
-
-Every spawn wakes you once its start is settled:
-
-```
-- #15 finished starting on claude-opus-5-5 at effort high - its session is up and works the ticket; wait for its next wake
+- #15 finished starting on claude-opus-5-5 at effort medium (warnings: the session runs at effort "medium", not "high") - its session is up and works the ticket; wait for its next wake
 - #16 could not be started: the setup command failed: ... - the worktree and its branch were removed again - Toucan unlinked the attempt; spawn the ticket again
+- #17 has shown no activity for 30 minutes (session ready, background work pending: 1 task) - read status and outcome --ticket 17, then follow up or report it; never kill or respawn it by reflex
 ```
 
-`started` names the model, effort and any warnings the session came up with. `start-failed` names the reason and what was cleaned up: before the canvas opened the session, nothing is left; after it, the worktree and branch stay, and so does the node for the human.
+Two things wake nobody, because there is nothing to do about them:
+
+- **A normal start.** `finished starting` comes only when the session runs on another model or effort than you asked for. Everything a start reported, routine warnings such as a missing setup command included, is the ticket's `start` in `status`. `could not be started` (`start-failed`) always comes, and names the reason and what was cleaned up: before the canvas opened the session, nothing is left; after it, the worktree and branch stay, and so does the node for the human.
+- **A turn that ended with background work still running**, a backgrounded shell or subagent. It is not the ticket's result, and until then the outcome record is not final. The turn that work wakes when it reports back ends as a normal `completed`. Meanwhile `status` shows the ticket `ready` with `backgroundTasks` above 0. A Codex session is not woken by its background work, so its turn's end always comes as `completed`, whatever is still running.
+
+`has shown no activity` is Toucan noticing a session that still owes you its result and has been silent for about 30 minutes: a hung turn, background work that never reported back, a start that never came up, or a turn a Toucan restart cut off. It comes once per silence, and never for a session waiting on the human, a usage limit or your review. The session may still be fine, for example in one long test run. Read `status` and `outcome --ticket <id>` first. Then ask the session with `followup` where it stands, or to go on when it sits idle (`ready`), and report it to the human when `status` shows it not running. A `followup` answered `queued` waits for the turn's end, which a hung turn never reaches, and no second wake follows for the same silence: report the ticket to the human right away in that case. Never kill, `--replace`, `discard` or escalate it on this wake alone.
 
 Events that arrive close together come as one message. The message names the event and where to read more; it never carries a ticket session's transcript. A message that arrives while you are working reaches you as a new turn when your current one ends; it never interrupts the turn in flight. A provider-pacing reopen wake (also sent when a machine session limit deferral reopens) explicitly asks you to reread `usage`, `status` and `plan show`; it is the retry signal for a deferred spawn. When the human resolves a pinned question in the UI, the wake is `[Toucan: user resolved Q<n>]` with their note, if any; reread `question list` and `status`, then continue the work that waited on it.
 
@@ -181,12 +179,14 @@ Events that arrive close together come as one message. The message names the eve
 `status` prints `{ ok: true, tickets, unrecorded, pacing, pendingPermissionPrompts, openQuestions }` (plus `unrecordedError` when Git could not be read, in which case `unrecorded` is empty and says nothing). `pacing` is the durable proactive deferral or `null`; after a forced spawn it carries `forced: { ticketId, by, at, reason }`, alone when no deferral is pending. Each ticket has `id`, `title`, `kind` (only for an answer-only ticket), `blockedBy`, `attempts`, `mergeStatus`, `session` (or `null`), `route` (or `null`), and:
 
 - `state`: `not spawned`, `not running` (Toucan is not running its session, e.g. after a restart), or the live session's `starting`, `ready`, `working`, `auth_required`, `exited`.
+- `start`: `{ model?, effort?, warnings }`, what the latest attempt's session came up with; `null` while it is starting and for an adopted attempt or one recorded before Toucan kept it.
+- `backgroundTasks`: how many background tasks (shells, subagents) the live session has running, else 0. On a `ready` Claude session a count above 0 means its result is still to come.
 - `permissionPrompt`: `{ title, answeredBy: "human" }` while the session waits on a tool-permission prompt, else `null`.
 - `questions`: pending questions, each `{ id, message, questions: [{ id, question, options, input, ... }] }`.
 
 `pendingPermissionPrompts` lists the ticket ids waiting on the human; name them in your final answer. `openQuestions` are the pinned questions still waiting for the human, as `question list` prints them. `unrecorded` lists the [unrecorded attempts](#unrecorded-attempts); read it on every resume and after every `cleanup`.
 
-`status` does not say whether a ticket has background work pending or a pre-merge `followup` running: that comes from the wakes and your own calls. The SKILL's ticket-state table says how to place each ticket from these fields.
+`status` does not say whether a pre-merge `followup` is running: that comes from your own calls. The SKILL's ticket-state table says how to place each ticket from these fields.
 
 ## outcome
 
