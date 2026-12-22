@@ -59,6 +59,13 @@ An answer-only ticket is never merged. Once its session's turn has ended with th
 3. Call `cleanup --ticket <id>` immediately, as for a merged ticket.
 4. A follow-up question becomes a new answer-only ticket (`kind: "answer"`). Put the previous answer, its file references and the previous ticket's outcome record path in its body, so the new session reads the cited code and, only if needed, the earlier transcript, instead of searching again.
 
+## Files worth keeping
+
+Scratch files are temporary, so a final report may propose some to keep. That is no open product question: it holds up no merge and does not move the ticket to **Needs you**.
+
+1. Before `merge` or `cleanup`, pin the report's proposals as one `question add` **without** `--ticket`, naming the ticket in the text: settling a ticket resolves the questions pinned with its id, and this one must outlive it. Copy each file's link, size, reason and destination verbatim. Offer `--options`: keep or do not keep for one file; for several, one option per file plus "Keep none", with `--multi`. Say in a large binary's option that committing it is not advised. Pin files of your own the same way when you finish.
+2. Copy nothing yourself: a dirty target checkout blocks merges. Put the files the human approved into one new implementation ticket (also when an answer-only ticket proposed them) that names each source path and destination; its session copies them into its worktree, leaves the originals and commits, and you merge it as usual. A skipped question approves nothing.
+
 ## Failure and escalation
 
 Distinguish implementation failures from a question, permission prompt, sign-in or usage-limit pause; waiting on the human or quota is not a failed attempt. For an implementation failure, increment `attempts`, preserve the outcome, route, commit/worktree and reason in the ticket's body, and comment the reason on its tracker. A transport refusal is not evidence the implementation failed: inspect status and work left behind first.

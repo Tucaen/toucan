@@ -1790,6 +1790,30 @@ export function ownFilesRule(folderName: string, scratchPath?: string): string {
 }
 
 /**
+ * How a session offers to keep a scratch file that would otherwise go with the startup cleanup
+ * (`main/scratch-cleanup.ts`). `ask` is who puts it to the human, the one thing that differs by
+ * role. It copies rather than moves because links in the chat point at the original.
+ */
+function keepFilesRule(ask: string): string {
+  return `Files in ${SCRATCH_DIRECTORY_NAME} are temporary: Toucan may delete them later. When you finish and one you made or were given has lasting value and exists nowhere else (approved artwork, a research report, the human's notes), propose keeping it: its link, size, a one-line reason and a destination that follows the project's conventions; flag a large binary and advise against committing it blindly. Never propose screenshots, logs, helper scripts or hand-off files; with nothing worth keeping, say nothing about it. ${ask} Nothing enters the project without the human's approval, and then as a copy: leave the original, so chat links keep working.`
+}
+
+/**
+ * `keepFilesRule` for an ordinary chat, which has no other scratch-folder instruction.
+ */
+export const CHAT_KEEP_FILES_RULE = keepFilesRule('Ask the human directly and copy what they approve.')
+
+/** @internal exported for tests */
+export const TICKET_KEEP_FILES_RULE = keepFilesRule(
+  'List the proposals in your final report and copy nothing yourself: the orchestrator asks the human.'
+)
+
+/** @internal exported for tests */
+export const ORCHESTRATOR_KEEP_FILES_RULE = keepFilesRule(
+  "Pin your own proposals and those in a ticket's final report as the workflow's 'Files worth keeping' says."
+)
+
+/**
  * The rules every ticket session is bound by, appended after the implementation skill and the
  * ticket (CONTEXT.md, "Ticket contract"). The no-push rule is also enforced - the worktree's
  * `pre-push` hook refuses every push - but it is stated, so the session does not spend a turn
@@ -1816,7 +1840,8 @@ export function ticketContract(worktree: { path: string; branch: string }, scrat
     '- End with a final report: commit, verification commands and results, unresolved blocking review findings, skipped or deleted tests with reasons, and open questions.',
     `- ${TOOL_INTERRUPTION_RULE}`,
     `- ${fileReferenceRule(scratchPath, ticketFolderName(worktree.branch))}`,
-    `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`
+    `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`,
+    ...(scratchPath ? [`- ${TICKET_KEEP_FILES_RULE}`] : [])
   ].join('\n')
 }
 
@@ -1838,7 +1863,8 @@ export function answerTicketContract(worktree: { path: string; branch: string },
     '- Answer the question from the code: change no files and commit nothing. Make the answer, with the files and lines it rests on, your final report.',
     `- ${TOOL_INTERRUPTION_RULE}`,
     `- ${fileReferenceRule(scratchPath, ticketFolderName(worktree.branch))}`,
-    `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`
+    `- ${ownFilesRule(ticketFolderName(worktree.branch), scratchPath)}`,
+    ...(scratchPath ? [`- ${TICKET_KEEP_FILES_RULE}`] : [])
   ].join('\n')
 }
 
@@ -1920,7 +1946,8 @@ export function orchestratorInstruction(paths: {
     fileReferenceRule(paths.scratchPath, folderName),
     ...(folderName
       ? [ownFilesRule(folderName, paths.scratchPath), 'Prefer `--json` over `--file` wherever the payload fits inline.']
-      : [])
+      : []),
+    ...(paths.scratchPath ? [ORCHESTRATOR_KEEP_FILES_RULE] : [])
   ].join(' ')
 }
 

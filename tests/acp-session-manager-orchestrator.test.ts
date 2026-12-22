@@ -7,7 +7,12 @@ import type { WebContents } from 'electron'
 import { agentProcessEnvironment, createAcpSessionManager } from '../src/main/acp-session-manager'
 import { createOrchestrationStore } from '../src/main/orchestration-store'
 import { createOrchestratorEndpoint } from '../src/main/orchestrator-endpoint'
-import { ORCHESTRATOR_TOKEN_ENV, ORCHESTRATOR_URL_ENV, type OrchestrationRecord } from '../src/shared/orchestration'
+import {
+  CHAT_KEEP_FILES_RULE,
+  ORCHESTRATOR_TOKEN_ENV,
+  ORCHESTRATOR_URL_ENV,
+  type OrchestrationRecord
+} from '../src/shared/orchestration'
 import { isAgentCreateRequest } from '../src/main/register-agent-ipc'
 import { installScriptedAdapter, type AdapterPackage } from './helpers/scripted-adapter'
 
@@ -138,9 +143,10 @@ test('a Claude orchestrator keeps its grant and instruction while ordinary chats
   }
 })
 
-test('an orchestrator is told its project scratch folder, and no other session is asked for one (#3)', async () => {
+test('only an orchestrator is told its project scratch folder; a plain chat only how to keep files (#3)', async () => {
   const appPath = mkdtempSync(join(tmpdir(), 'toucan-acp-orchestrator-scratch-'))
   const claudeRecord = recordingAdapter(appPath, 'claude-agent-acp')
+  const codexRecord = recordingAdapter(appPath, 'codex-acp')
   const endpoint = createOrchestratorEndpoint({
     records: createOrchestrationStore({ directory: join(appPath, 'orchestrations') })
   })
@@ -159,8 +165,12 @@ test('an orchestrator is told its project scratch folder, and no other session i
   try {
     await manager.create({ id: 'orchestrator', provider: 'claude', cwd: appPath, role: 'orchestrator' }, owner)
     await manager.create({ id: 'plain', provider: 'claude', cwd: appPath }, owner)
+    await manager.create({ id: 'ticket', provider: 'claude', cwd: appPath, orchestrated: true }, owner)
+    await manager.create({ id: 'codex', provider: 'codex', cwd: appPath }, owner)
+    await manager.create({ id: 'codex-ticket', provider: 'codex', cwd: appPath, orchestrated: true }, owner)
 
-    const [orchestratorOpen, plainOpen] = recorded(claudeRecord)
+    const [orchestratorOpen, plainOpen, ticketOpen] = recorded(claudeRecord)
+    const [codexOpen, codexTicketOpen] = recorded(codexRecord)
     const instruction = orchestratorOpen?.params._meta?.systemPrompt?.append ?? ''
     assert.ok(instruction.includes(`scratch folder ${join(appPath, '.toucan-scratch')}`))
     // The files it writes for `--file` are scoped by its node id, which Toucan has at launch.
@@ -168,7 +178,14 @@ test('an orchestrator is told its project scratch folder, and no other session i
       instruction.includes(`inside ${join(appPath, '.toucan-scratch')}\\orchestrator-orchestrator,`) ||
         instruction.includes(`inside ${join(appPath, '.toucan-scratch')}/orchestrator-orchestrator,`)
     )
-    assert.ok(!(plainOpen?.params._meta?.systemPrompt?.append ?? '').includes('.toucan-scratch'))
+    const plainInstruction = plainOpen?.params._meta?.systemPrompt?.append ?? ''
+    assert.ok(plainInstruction.includes(CHAT_KEEP_FILES_RULE))
+    assert.ok(!plainInstruction.includes(join(appPath, '.toucan-scratch')))
+    assert.ok(codexOpen?.env.config?.includes(CHAT_KEEP_FILES_RULE))
+    // A ticket session's own variant is in its prompt; an orchestrator's is in its instruction.
+    assert.ok(!instruction.includes(CHAT_KEEP_FILES_RULE))
+    assert.ok(!(ticketOpen?.params._meta?.systemPrompt?.append ?? '').includes('.toucan-scratch'))
+    assert.ok(!(codexTicketOpen?.env.config ?? '').includes('.toucan-scratch'))
     assert.deepEqual(asked, [appPath])
   } finally {
     manager.killAll()

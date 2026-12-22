@@ -3,6 +3,9 @@ import { test } from 'vitest'
 import { classifyMarkdownLink } from '../src/shared/local-file-link'
 import {
   answerTicketContract,
+  CHAT_KEEP_FILES_RULE,
+  ORCHESTRATOR_KEEP_FILES_RULE,
+  TICKET_KEEP_FILES_RULE,
   applyPlan,
   applyTicketUpdate,
   clearOrchestrationPacing,
@@ -400,6 +403,30 @@ test('without a scratch folder, helper files still go into a session-named folde
   assert.match(contract, /a folder named ticket-abc123-3 in the system temp folder/)
   assert.ok(!instruction.includes('.toucan-scratch'))
   assert.ok(!contract.includes('.toucan-scratch'))
+})
+
+test('with a scratch folder, sessions propose keeping lasting files, and only the human approves a copy', () => {
+  const scratch = 'D:\\project\\.toucan-scratch'
+  const worktree = { path: 'D:\\wt', branch: 'ticket/abc123/3' }
+  const paths = { cliPath: 'cli.mjs', skillPath: 'SKILL.md', nodeId: 'node-1' }
+  assert.ok(ticketContract(worktree, scratch).includes(TICKET_KEEP_FILES_RULE))
+  assert.ok(answerTicketContract(worktree, scratch).includes(TICKET_KEEP_FILES_RULE))
+  assert.ok(orchestratorInstruction({ ...paths, scratchPath: scratch }).includes(ORCHESTRATOR_KEEP_FILES_RULE))
+  for (const text of [ticketContract(worktree), answerTicketContract(worktree), orchestratorInstruction(paths)]) {
+    assert.doesNotMatch(text, /propose keeping it/)
+  }
+
+  for (const rule of [CHAT_KEEP_FILES_RULE, TICKET_KEEP_FILES_RULE, ORCHESTRATOR_KEEP_FILES_RULE]) {
+    assert.match(rule, /are temporary/)
+    assert.match(rule, /its link, size, a one-line reason and a destination that follows the project's conventions/)
+    assert.match(rule, /flag a large binary/)
+    assert.match(rule, /Never propose screenshots, logs, helper scripts or hand-off files/)
+    assert.match(rule, /with nothing worth keeping, say nothing/)
+    assert.match(rule, /Nothing enters the project without the human's approval, and then as a copy/)
+  }
+  assert.match(CHAT_KEEP_FILES_RULE, /Ask the human directly/)
+  assert.match(TICKET_KEEP_FILES_RULE, /in your final report and copy nothing yourself/)
+  assert.match(ORCHESTRATOR_KEEP_FILES_RULE, /'Files worth keeping'/)
 })
 
 test('without a scratch folder the prompts carry only the base link rule, and nothing names one', () => {

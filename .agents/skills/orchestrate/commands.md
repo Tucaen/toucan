@@ -216,7 +216,7 @@ A question only the human can answer is pinned once, verbatim, for Toucan to sho
 - `question resolve --id <Q<n>|A<n>> [--note <text>]` prints `{ ok: true, question, changed }`. Resolving it again is `changed: false` and keeps the first resolution. Resolving here wakes nobody; the human's resolve in the UI wakes you (see Being woken), unless the orchestration is paused or stopped - then the resume wake's `status` shows it gone.
 - `question list [--all]` prints `{ ok: true, questions }`: the open ones, oldest first, or every one with `--all`. Each is `{ id, ticketId?, markdown, options?, multiSelect?, kind?, createdAt, resolvedAt?, resolution? }`.
 
-A ticket recorded `merged` or `answered` (by `merge` or `ticket update`) resolves its open questions itself, with `resolution` `ticket <id> merged` or `ticket <id> answered`; pinned answers (`kind: "answer"`) are the exception and stay until the human's Read.
+A ticket recorded `merged` or `answered` (by `merge` or `ticket update`) resolves its open questions itself, with `resolution` `ticket <id> merged` or `ticket <id> answered`; pinned answers (`kind: "answer"`) are the exception and stay until the human's Read. A question that must outlive its ticket is pinned without `--ticket` ('Files worth keeping' in SKILL.md).
 
 ## report
 

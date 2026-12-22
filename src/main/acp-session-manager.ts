@@ -58,6 +58,7 @@ import {
 } from '../shared/plugins'
 import { PROJECT_SKILLS_DIRECTORY } from '../shared/project-skills'
 import {
+  CHAT_KEEP_FILES_RULE,
   ORCHESTRATE_CLI_PATH,
   ORCHESTRATE_SKILL_PATH,
   ORCHESTRATOR_ROLE,
@@ -1279,7 +1280,8 @@ export interface AcpSessionManagerOptions {
   /**
    * The project's scratch folder in its main checkout, prepared on demand (#3). Asked once per
    * orchestrator launch, for the instruction's save-here sentence; a failure or its absence costs
-   * the sentence, never the launch.
+   * the sentence, never the launch. Wired at all, it also gives every ordinary chat
+   * `CHAT_KEEP_FILES_RULE`.
    */
   scratchDirectory?: (projectPath: string) => Promise<ScratchDirectoryResult>
   /**
@@ -1293,6 +1295,11 @@ export interface AcpSessionManagerOptions {
 /** Authority follows the fixed node role, independently of its chat provider. */
 function isOrchestrator(request: AgentCreateRequest): boolean {
   return request.role === ORCHESTRATOR_ROLE
+}
+
+/** A chat the human runs directly; an orchestrator and its ticket sessions carry their own file rules. */
+function isOrdinaryChat(request: AgentCreateRequest): boolean {
+  return !isOrchestrator(request) && !request.orchestrated
 }
 
 /**
@@ -1890,7 +1897,9 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
                 orchestratorInstructionFor(toucanSkillsRoot ?? options.appPath, running.scratchPath, running.request.id)
               )
             )
-          : messagingConfiguration
+          : running.request.provider === 'claude' && options.scratchDirectory && isOrdinaryChat(running.request)
+            ? withSessionInstruction(messagingConfiguration, CHAT_KEEP_FILES_RULE)
+            : messagingConfiguration
       // Every Claude session, not only ticket sessions: the outcome record and the renderer's final
       // answer depend on the boundary of an autonomous cycle as much as the orchestrator's wake does.
       // The guard alone is optional (`RunningAgent.commandGuard`). The forwarded messages are not a
@@ -2386,7 +2395,9 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
                 request.id
               )
             })
-          : messagingEnvironment
+          : request.provider === 'codex' && options.scratchDirectory && isOrdinaryChat(request)
+            ? withCodexSessionConfig(messagingEnvironment, { developer_instructions: CHAT_KEEP_FILES_RULE })
+            : messagingEnvironment
       // Claude's half of the same lines rides `_meta.systemPrompt` with the plugin folders.
       const pluginLines = request.provider === 'codex' ? pluginInstruction(sessionPlugins.plugins) : undefined
       const pluginEnvironment = pluginLines

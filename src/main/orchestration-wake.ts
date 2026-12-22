@@ -115,7 +115,7 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
     options.schedule ??
     ((callback: () => void, ms: number) => {
       const timer = setTimeout(callback, ms)
-      // A stall timer runs for half an hour and must not be what keeps a process alive.
+      // A stall timer runs for minutes and must not be what keeps a process alive.
       timer.unref()
       return () => clearTimeout(timer)
     })
