@@ -413,7 +413,7 @@ test('with a scratch folder, sessions propose keeping lasting files, and only th
   assert.ok(answerTicketContract(worktree, scratch).includes(TICKET_KEEP_FILES_RULE))
   assert.ok(orchestratorInstruction({ ...paths, scratchPath: scratch }).includes(ORCHESTRATOR_KEEP_FILES_RULE))
   for (const text of [ticketContract(worktree), answerTicketContract(worktree), orchestratorInstruction(paths)]) {
-    assert.doesNotMatch(text, /propose keeping it/)
+    assert.doesNotMatch(text, /propose once to keep it/)
   }
 
   for (const rule of [CHAT_KEEP_FILES_RULE, TICKET_KEEP_FILES_RULE, ORCHESTRATOR_KEEP_FILES_RULE]) {
@@ -422,10 +422,10 @@ test('with a scratch folder, sessions propose keeping lasting files, and only th
     assert.match(rule, /flag a large binary/)
     assert.match(rule, /Never propose screenshots, logs, helper scripts or hand-off files/)
     assert.match(rule, /with nothing worth keeping, say nothing/)
-    assert.match(rule, /Nothing enters the project without the human's approval, and then as a copy/)
+    assert.match(rule, /No such file enters the project without the human's approval, and then as a copy/)
   }
   assert.match(CHAT_KEEP_FILES_RULE, /Ask the human directly/)
-  assert.match(TICKET_KEEP_FILES_RULE, /in your final report and copy nothing yourself/)
+  assert.match(TICKET_KEEP_FILES_RULE, /in your final report.*copy only files your ticket says the human approved/)
   assert.match(ORCHESTRATOR_KEEP_FILES_RULE, /'Files worth keeping'/)
 })
 

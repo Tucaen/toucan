@@ -32,7 +32,8 @@ The full tour of what Toucan does today. The [README](../README.md) has the shor
   lasting value only in `.toucan-scratch`, such as approved artwork or a research report, proposes
   where in the project it could go. A chat asks you directly and copies what you approve. An
   orchestrator pins the proposals as a question, and a ticket session commits the approved files.
-  Nothing is copied without your approval, and the original stays, so links in the chat keep working.
+  Nothing is copied without your approval. The original is left to the cleanup, so links in the
+  chat keep working.
 
 - Guards every Claude and Codex session, whether chat, orchestrator or ticket, with a command
   guard: a per-session `PreToolUse` hook checks every Bash and PowerShell command against a list

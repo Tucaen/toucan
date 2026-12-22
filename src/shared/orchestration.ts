@@ -1791,11 +1791,11 @@ export function ownFilesRule(folderName: string, scratchPath?: string): string {
 
 /**
  * How a session offers to keep a scratch file that would otherwise go with the startup cleanup
- * (`main/scratch-cleanup.ts`). `ask` is who puts it to the human, the one thing that differs by
- * role. It copies rather than moves because links in the chat point at the original.
+ * (`main/scratch-cleanup.ts`). `ask` is the sentence on how the human gets asked, the one thing
+ * that differs by role. It copies rather than moves because links in the chat point at the original.
  */
 function keepFilesRule(ask: string): string {
-  return `Files in ${SCRATCH_DIRECTORY_NAME} are temporary: Toucan may delete them later. When you finish and one you made or were given has lasting value and exists nowhere else (approved artwork, a research report, the human's notes), propose keeping it: its link, size, a one-line reason and a destination that follows the project's conventions; flag a large binary and advise against committing it blindly. Never propose screenshots, logs, helper scripts or hand-off files; with nothing worth keeping, say nothing about it. ${ask} Nothing enters the project without the human's approval, and then as a copy: leave the original, so chat links keep working.`
+  return `Files in ${SCRATCH_DIRECTORY_NAME} are temporary: Toucan may delete them later. When you finish and one you made or were given has lasting value and exists nowhere else (approved artwork, a research report, the human's notes), propose once to keep it: its link, size, a one-line reason and a destination that follows the project's conventions; flag a large binary and advise against committing it blindly. Never propose screenshots, logs, helper scripts or hand-off files; with nothing worth keeping, say nothing about it. ${ask} No such file enters the project without the human's approval, and then as a copy: leave the original to the cleanup, so chat links keep working.`
 }
 
 /**
@@ -1805,7 +1805,7 @@ export const CHAT_KEEP_FILES_RULE = keepFilesRule('Ask the human directly and co
 
 /** @internal exported for tests */
 export const TICKET_KEEP_FILES_RULE = keepFilesRule(
-  'List the proposals in your final report and copy nothing yourself: the orchestrator asks the human.'
+  'List the proposals in your final report, where the orchestrator takes them to the human; copy only files your ticket says the human approved.'
 )
 
 /** @internal exported for tests */

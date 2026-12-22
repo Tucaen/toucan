@@ -21,7 +21,7 @@ A Toucan-launched chat an orchestrator spawned for one ticket, in its own worktr
 _Avoid_: subagent (that is the provider's in-turn worker, not a canvas session)
 
 **Ticket contract**:
-The rules appended to every ticket session's prompt after the implementation skill: stay in the given worktree, commit, never push, merge or open a PR, end with a final report. A ticket that only asks a question is answered in the final report with nothing committed. It wins over the skill. A ticket with `kind: "answer"` is not given the skill at all: its prompt is the ticket followed by a slim answer-only contract (worktree, change and commit nothing, the answer with files and lines as the final report, and the tool-interruption, file-link and own-files rules).
+The rules appended to every ticket session's prompt after the implementation skill: stay in the given worktree, commit, never push, merge or open a PR, end with a final report. A ticket that only asks a question is answered in the final report with nothing committed. It wins over the skill. A ticket with `kind: "answer"` is not given the skill at all: its prompt is the ticket followed by a slim answer-only contract (worktree, change and commit nothing, the answer with files and lines as the final report, and the tool-interruption, file-link, own-files and keep-files rules).
 
 **Answer-only ticket**:
 A ticket that only asks a question. Its session answers in its final report and commits nothing; the orchestrator records it `answered`, which Toucan accepts only when Git shows nothing to merge, and cleans it up like a merged ticket. A follow-up question is a new ticket carrying the previous answer.
