@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'vitest'
-import { createOrchestrationWaker, type TicketBinding } from '../src/main/orchestration-wake'
+import { createOrchestrationWaker } from '../src/main/orchestration-wake'
+import type { TicketBinding } from '../src/main/ticket-binding'
 import type { AgentEvent, AgentPromptResult } from '../src/shared/agent'
 import type { SessionOutcomeIdentity } from '../src/shared/session-outcome'
 
@@ -99,14 +100,27 @@ test('a restored Codex ticket reads its Codex outcome when waking the orchestrat
   assert.match(prompts[0], /2 files - outcome record codex-outcome.md/)
 })
 
-test('a turn that ends with background work still running says so, with the task count', async () => {
+test('a turn that ends with background work still running wakes nobody; the turn that work wakes does', async () => {
   const { waker, delivered, fold } = harness()
+  waker.observe('ticket-a', { type: 'turn_complete', stopReason: 'end_turn', backgroundTasks: 2 })
+  await fold()
   waker.observe('ticket-a', { type: 'turn_complete', stopReason: 'end_turn', backgroundTasks: 1 })
-  waker.observe('ticket-b', { type: 'turn_complete', stopReason: 'end_turn', backgroundTasks: 2 })
+  await fold()
+  assert.equal(delivered.length, 0)
+  waker.observe('ticket-a', complete)
   await fold()
   assert.equal(delivered.length, 1)
-  assert.match(delivered[0].text, /#12 completed \(background work pending: 1 task\) - 4 files/)
-  assert.match(delivered[0].text, /#13 completed \(background work pending: 2 tasks\) - run outcome/)
+  assert.match(delivered[0].text, /#12 completed - 4 files/)
+})
+
+test('a turn that fails or is cancelled wakes at once, background work or not', async () => {
+  const { waker, delivered, fold } = harness()
+  waker.observe('ticket-a', { type: 'status', status: 'working', backgroundTasks: 1 })
+  waker.observe('ticket-a', { type: 'turn_failed', turnId: 't', message: 'boom' })
+  waker.observe('ticket-b', { type: 'turn_cancelled', turnId: 't', message: 'Stopped by you.' })
+  await fold()
+  assert.match(delivered[0].text, /#12 failed: boom/)
+  assert.match(delivered[0].text, /#13 cancelled/)
 })
 
 test('events arriving close together are folded into one prompt', async () => {
@@ -290,27 +304,30 @@ test('wakes that two deliveries both left undelivered are retried in the order t
   assert.ok(delivered[2].indexOf('#12') < delivered[2].indexOf('#13'), delivered[2])
 })
 
-// Issue #1 and Tucaen/toucan#3: every spawn reports how its start settled after `spawn` answered,
-// and a session Toucan stopped and unlinked stops being the orchestrator's news.
+// Issue #1 and Tucaen/toucan#3: a spawn's start settles after `spawn` answered. A failed one is the
+// orchestrator's news, a normal one is not, and a session Toucan stopped and unlinked stops being it.
 
-test('a settled start wakes the orchestrator with how', async () => {
-  const { waker, delivered, fold } = harness()
-  waker.report(bindings['ticket-a'], { kind: 'started' })
+test('a failed start wakes the orchestrator; a normal one does not, routine warnings included', async () => {
+  const { waker, delivered, fold, timers } = harness()
+  waker.report(bindings['ticket-a'], { kind: 'started', model: 'claude-opus-5-5', effort: 'high' })
+  waker.report(bindings['ticket-a'], { kind: 'started', warnings: ['the project has no setup command'] })
+  assert.equal(timers.length, 0)
   waker.report(bindings['ticket-b'], { kind: 'start-failed', reason: 'The ticket session could not be started.' })
   await fold()
   assert.equal(delivered.length, 1)
-  assert.match(delivered[0].text, /#12 finished starting/)
+  assert.doesNotMatch(delivered[0].text, /#12/)
   assert.match(delivered[0].text, /#13 could not be started: The ticket session could not be started\./)
   assert.match(delivered[0].text, /spawn the ticket again/)
 })
 
-test('a started wake names the model, effort and warnings; a failed one says what was cleaned up', async () => {
+test('a start on another model or effort wakes with both and its warnings; a failed one says what was cleaned up', async () => {
   const { waker, delivered, fold } = harness()
   waker.report(bindings['ticket-a'], {
     kind: 'started',
+    mismatch: true,
     model: 'claude-opus-5-5',
-    effort: 'high',
-    warnings: ['the project has no setup command']
+    effort: 'medium',
+    warnings: ['the project has no setup command', 'the session runs at effort "medium", not "high"']
   })
   const longReason = `"npm ci" failed ${'x'.repeat(400)}`
   waker.report(bindings['ticket-b'], {
@@ -320,8 +337,8 @@ test('a started wake names the model, effort and warnings; a failed one says wha
   })
   await fold()
   const text = delivered[0].text
-  assert.match(text, /#12 finished starting on claude-opus-5-5 at effort high/)
-  assert.match(text, /warnings: the project has no setup command/)
+  assert.match(text, /#12 finished starting on claude-opus-5-5 at effort medium/)
+  assert.match(text, /warnings: the project has no setup command; the session runs at effort "medium", not "high"/)
   // The cause is cut short, never what was left behind.
   assert.match(
     text,

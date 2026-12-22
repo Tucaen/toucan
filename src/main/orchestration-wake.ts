@@ -3,12 +3,15 @@ import type { SessionOutcomeIdentity } from '../shared/session-outcome'
 import {
   orchestratorWakePrompt,
   sameOrchestration,
+  startWakes,
   ticketWakeKind,
   type TicketStartWake,
   type TicketWakeEvent
 } from '../shared/orchestration'
 import { errorMessage } from '../shared/text'
-import type { OrchestrationKey } from './orchestration-store'
+import { createStallWatch, type StallReceipt, type StallSessionState } from './orchestration-stall'
+import type { OrchestrationKey, OrchestrationStore } from './orchestration-store'
+import type { TicketBinding } from './ticket-binding'
 
 /**
  * Wakes an orchestrator when its ticket sessions finish, fail or ask something (#35; plan in
@@ -23,21 +26,11 @@ import type { OrchestrationKey } from './orchestration-store'
  * again at the orchestrator's next ready boundary. One it accepted is never re-sent, even when the
  * turn it started then fails: it is in the transcript already, and a failing orchestrator retried
  * on every boundary would loop. Held in memory: after a restart `status` rebuilds the picture.
+ *
+ * Only what the orchestrator can act on wakes it: a start that went as asked and a turn that left
+ * background work running do not (`startWakes`, `ticketWakeKind`), and `orchestration-stall.ts`
+ * catches the session that then never reports back.
  */
-
-/** Which orchestrator a ticket session reports to, and as which ticket. */
-export interface TicketBinding {
-  provider: SessionOutcomeIdentity['provider']
-  orchestratorNodeId: string
-  ticketId: string
-  /** The ticket session's conversation, which its outcome record is keyed by. */
-  conversationId?: string
-  /**
-   * The orchestration the ticket belongs to - the orchestrator's conversation, which outlives the
-   * node it runs in, so `relocate` can follow it into a node it was reopened in.
-   */
-  orchestration?: OrchestrationKey
-}
 
 export interface OrchestrationWakerOptions {
   /** Hands the prompt to the orchestrator: `promptWhenIdle`, which queues behind a busy turn. */
@@ -52,6 +45,13 @@ export interface OrchestrationWakerOptions {
   outcome(identity: SessionOutcomeIdentity): Promise<{ path: string; files: number } | undefined>
   /** False while the orchestration is paused or stopped. Such wakes are deliberately discarded. */
   mayWake?(orchestratorNodeId: string): Promise<boolean>
+  /** What noticing a silent ticket session needs; absent, none is ever reported. */
+  stall?: {
+    records: Pick<OrchestrationStore, 'read' | 'update'>
+    /** The live session in a node, or undefined when Toucan runs none there. */
+    session(nodeId: string): StallSessionState | undefined
+    now?(): number
+  }
   /** How long events are gathered before they are sent together. */
   foldMs?: number
   /** Injectable for tests; answers a cancel. */
@@ -62,19 +62,27 @@ export interface OrchestrationWakerOptions {
 export interface OrchestrationWaker {
   /** Every session event, from the broker's observer. */
   observe(nodeId: string, event: AgentEvent): void
-  /** A ticket session the endpoint just linked; replays what it raised before it was. */
-  bind(nodeId: string, binding: TicketBinding): void
+  /**
+   * A ticket session the endpoint just linked; replays what it raised before it was. `starting`
+   * while its spawn has not settled, so a start that never comes up is noticed.
+   */
+  bind(nodeId: string, binding: TicketBinding, options?: { starting?: boolean }): void
   /** A session Toucan stopped and unlinked from its ticket: nothing it raises is the orchestrator's news. */
   unbind(nodeId: string): void
+  /** A session ended or was closed; its ticket stays linked, but its silence is no longer news. */
+  sessionClosed(nodeId: string): void
+  /** The human stopped the orchestration for good. */
+  orchestrationStopped(orchestration: OrchestrationKey): void
   /**
    * Something about a ticket that is not a session event - its start settled after `spawn`
-   * answered - to wake the orchestrator with like one.
+   * answered - to wake the orchestrator with like one, unless the start went as asked.
    */
   report(binding: TicketBinding, event: TicketStartWake): void
   /**
    * The orchestration's session opened in `nodeId` - after a History reopen, a node other than the
    * one its tickets were bound to (Tucaen/toucan#1). Their bindings follow it, and what was waiting
-   * for the old node, folded or owed, is sent to the new one.
+   * for the old node, folded or owed, is sent to the new one. After a restart, this is also when
+   * the results its record says are still owed are watched again.
    */
   relocate(orchestration: OrchestrationKey, nodeId: string): void
   /** Settles once every lookup and delivery started so far has; for tests. */
@@ -84,6 +92,8 @@ export interface OrchestrationWaker {
 interface WakeItem extends TicketWakeEvent {
   provider?: SessionOutcomeIdentity['provider']
   conversationId?: string
+  /** A stall wake's, which may no longer hold once the orchestrator can take it. */
+  receipt?: StallReceipt
   /** Arrival order, so wakes requeued by two deliveries that both came back undelivered stay in it. */
   sequence: number
 }
@@ -105,6 +115,8 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
     options.schedule ??
     ((callback: () => void, ms: number) => {
       const timer = setTimeout(callback, ms)
+      // A stall timer runs for half an hour and must not be what keeps a process alive.
+      timer.unref()
       return () => clearTimeout(timer)
     })
   const bindings = new Map<string, TicketBinding | null>()
@@ -139,11 +151,11 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
   }
 
   const flush = async (orchestratorNodeId: string, queue: OrchestratorQueue): Promise<void> => {
-    const items = queue.items.splice(0)
+    const items = queue.items.splice(0).filter((item) => item.receipt?.current() ?? true)
     if (items.length === 0) return
     if (options.mayWake && !(await options.mayWake(orchestratorNodeId).catch(() => false))) return
     const events: TicketWakeEvent[] = []
-    for (const { provider, conversationId, sequence: _sequence, ...event } of items) {
+    for (const { provider, conversationId, sequence: _sequence, receipt: _receipt, ...event } of items) {
       const ended = event.kind === 'completed' || event.kind === 'failed' || event.kind === 'cancelled'
       const outcome =
         ended && provider && conversationId
@@ -163,6 +175,7 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
       queue.owed = true
       return
     }
+    for (const item of items) item.receipt?.delivered()
     if (!result.ok) options.log?.(`the orchestrator's woken turn failed: ${result.message ?? 'no reason given'}`)
   }
 
@@ -186,7 +199,7 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
     unbound.set(nodeId, held)
   }
 
-  const route = async (nodeId: string, item: Omit<WakeItem, 'ticketId' | 'sequence'>): Promise<void> => {
+  const resolveBinding = async (nodeId: string): Promise<TicketBinding | null | undefined> => {
     let binding = bindings.get(nodeId)
     if (binding === undefined) {
       const resolved = await options.resolve(nodeId).catch(() => undefined)
@@ -194,6 +207,24 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
       binding = bindings.get(nodeId) ?? resolved
       if (binding !== undefined) bindings.set(nodeId, binding)
     }
+    return binding
+  }
+
+  const stallWatch =
+    options.stall &&
+    createStallWatch({
+      records: options.stall.records,
+      session: (nodeId) => options.stall!.session(nodeId),
+      now: () => options.stall!.now?.() ?? Date.now(),
+      resolve: resolveBinding,
+      report: (binding, event, receipt) => enqueue(binding, { ...event, receipt }),
+      schedule,
+      track: (promise) => void track(promise),
+      log: options.log
+    })
+
+  const route = async (nodeId: string, item: Omit<WakeItem, 'ticketId' | 'sequence'>): Promise<void> => {
+    const binding = await resolveBinding(nodeId)
     if (binding === null) return
     if (binding === undefined) holdUnbound(nodeId, item)
     else enqueue(binding, item)
@@ -206,6 +237,7 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
         queue.owed = false
         arm(nodeId, queue)
       }
+      stallWatch?.observe(nodeId, event)
       const kind = ticketWakeKind(event)
       if (!kind) return
       // A cancelled turn's message is the canvas's "Stopped by you.", addressed to the human who
@@ -215,9 +247,7 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
           ? { kind, reason: 'stopped by the human' }
           : event.type === 'turn_failed'
             ? { kind, reason: event.message }
-            : event.type === 'turn_complete' && event.backgroundTasks
-              ? { kind, backgroundTasks: event.backgroundTasks }
-              : { kind }
+            : { kind }
       const next = (chains.get(nodeId) ?? Promise.resolve()).then(() => route(nodeId, item))
       chains.set(nodeId, next)
       void track(next).finally(() => {
@@ -225,8 +255,9 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
       })
     },
 
-    bind(nodeId, binding) {
+    bind(nodeId, binding, { starting = false } = {}) {
       bindings.set(nodeId, binding)
+      stallWatch?.bind(nodeId, binding, { starting })
       const held = unbound.get(nodeId)
       unbound.delete(nodeId)
       for (const item of held?.items ?? []) enqueue(binding, item)
@@ -235,13 +266,25 @@ export function createOrchestrationWaker(options: OrchestrationWakerOptions): Or
     unbind(nodeId) {
       bindings.set(nodeId, null)
       unbound.delete(nodeId)
+      stallWatch?.forget(nodeId)
+    },
+
+    sessionClosed(nodeId) {
+      stallWatch?.forget(nodeId)
+    },
+
+    orchestrationStopped(orchestration) {
+      stallWatch?.forgetOrchestration(orchestration)
     },
 
     report(binding, event) {
-      enqueue(binding, event)
+      if (!startWakes(event)) return
+      const { mismatch: _mismatch, ...wake } = event
+      enqueue(binding, wake)
     },
 
     relocate(orchestration, nodeId) {
+      stallWatch?.restore(orchestration, nodeId)
       const moved = new Set<string>()
       for (const [ticketNodeId, binding] of bindings) {
         if (

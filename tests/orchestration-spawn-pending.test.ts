@@ -28,7 +28,8 @@ const WORKTREE = `D:\\project-${BRANCH}`
  * Tucaen/toucan#3 (and issue #1 before it), end to end through the real parts: an orchestrator's
  * `spawn` answers as soon as the attempt is recorded, while the setup command and the canvas still
  * run. The ticket keeps its attempt, `status` shows it starting, a second plain spawn is refused,
- * and the orchestrator is woken with `started` or `start-failed` however long after `spawn` answered.
+ * and the orchestrator is woken with a failed start, or one on another model or effort than it asked
+ * for, however long after `spawn` answered. A normal start wakes nobody and is read in `status`.
  */
 
 const NODE = 'ticket-node'
@@ -60,7 +61,7 @@ function harness() {
   } satisfies DesktopWindow)
 
   // What the broker's snapshot would say of each session.
-  const live = new Map<string, { status: string }>()
+  const live = new Map<string, { status: string; effort?: string }>()
   const cancelled: string[] = []
   const stopped: string[] = []
   const killed: Array<{ nodeId: string; starting: boolean }> = []
@@ -145,7 +146,8 @@ function harness() {
         requests.cancel(nodeId)
       }
     },
-    session: (nodeId) => (live.has(nodeId) ? { model: 'claude-opus-5-5', effort: 'high' } : undefined),
+    session: (nodeId) =>
+      live.has(nodeId) ? { model: 'claude-opus-5-5', effort: live.get(nodeId)?.effort ?? 'high' } : undefined,
     offeredModels: () => [],
     offeredEfforts: () => undefined,
     onWorktreeCreated: () => undefined
@@ -244,7 +246,7 @@ async function planned() {
     (await world.records.read({ provider: 'claude', conversationId: 'conversation-1' }))!
   const ticketOf = async (): Promise<OrchestrationTicket> => (await read()).tickets[0]
   const status = async (as = grant) =>
-    ((await call(as, 'status')).body.tickets as Array<{ state: string; session: unknown }>)[0]
+    ((await call(as, 'status')).body.tickets as Array<{ state: string; session: unknown; start: unknown }>)[0]
   return { ...world, grant, granted, read, ticketOf, status }
 }
 
@@ -260,7 +262,7 @@ async function spawnToCanvas(world: Awaited<ReturnType<typeof planned>>, request
   return reply
 }
 
-test('spawn answers with the attempt starting, and the orchestrator is woken when its session is up', async () => {
+test('spawn answers with the attempt starting; a normal start wakes nobody and is read in status', async () => {
   const world = await planned()
   world.setup.hold = true
   try {
@@ -299,19 +301,33 @@ test('spawn answers with the attempt starting, and the orchestrator is woken whe
     assert.deepEqual(world.cancelled, [])
     assert.equal((await world.status()).state, 'starting')
 
-    // It comes up and starts working: status follows the live session, and the orchestrator is woken.
+    // It comes up and starts working: status follows the live session, and nobody is woken.
     world.live.set(NODE, { status: 'working' })
     world.renderer.answer({ ok: true, nodeId: NODE, conversationId: CONVERSATION })
     assert.equal((await world.status()).state, 'working')
     await waitFor(async () => (await world.ticketOf()).runs?.at(-1)?.state === undefined)
-    const [startWake] = await world.wake()
-    assert.match(startWake, /#1 finished starting on claude-opus-5-5 at effort high/)
+    assert.deepEqual(await world.wake(false), [])
+    assert.deepEqual((await world.status()).start, { model: 'claude-opus-5-5', effort: 'high', warnings: [] })
 
     // And when the session finishes its turn, the normal wake follows.
     const complete: AgentEvent = { type: 'turn_complete', stopReason: 'end_turn' }
     world.waker.observe(NODE, complete)
     const [doneWake] = await world.wake()
     assert.match(doneWake, /#1 completed/)
+  } finally {
+    await world.endpoint.close()
+  }
+})
+
+test('a session that comes up at another effort than asked wakes the orchestrator at once', async () => {
+  const world = await planned()
+  try {
+    await spawnToCanvas(world)
+    world.live.set(NODE, { status: 'working', effort: 'medium' })
+    world.renderer.answer({ ok: true, nodeId: NODE, conversationId: CONVERSATION })
+    const [wake] = await world.wake()
+    assert.match(wake, /#1 finished starting on claude-opus-5-5 at effort medium/)
+    assert.match(wake, /the session runs at effort "medium", not "high"/)
   } finally {
     await world.endpoint.close()
   }
@@ -498,11 +514,8 @@ test('--replace stops the old attempt first, then spawns the new one', async () 
     assert.equal(ticket.runs?.length, 2)
     assert.equal(ticket.runs?.at(-1)?.conversationId, 'conversation-2')
     assert.equal((await world.read()).spawnCount, 2)
-    // Only the new attempt's start is the orchestrator's news.
-    const wakes = await world.wake()
-    assert.equal(wakes.length, 1)
-    assert.match(wakes[0], /#1 finished starting/)
-    assert.doesNotMatch(wakes[0], /could not be started/)
+    // Neither the replaced attempt nor the new one's normal start is the orchestrator's news.
+    assert.deepEqual(await world.wake(false), [])
   } finally {
     await world.endpoint.close()
   }
@@ -529,9 +542,7 @@ test('--replace stops an attempt still in setup, and that attempt is not reporte
     const ticket = await world.ticketOf()
     assert.equal(ticket.session?.branch, `${BRANCH}-2`)
     assert.equal(ticket.runs?.length, 2)
-    const wakes = await world.wake()
-    assert.equal(wakes.length, 1)
-    assert.doesNotMatch(wakes[0], /could not be started/)
+    assert.deepEqual(await world.wake(false), [])
   } finally {
     await world.endpoint.close()
   }

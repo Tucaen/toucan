@@ -539,7 +539,10 @@ void app.whenReady().then(async () => {
     readUsage: async (provider) => (await providerUsage.read({ force: true, provider }))[provider]?.status ?? null,
     promptWhenIdle: (nodeId, text) => agentManager.promptWhenIdle(nodeId, text),
     kill: (nodeId) => agentManager.kill(nodeId),
-    changed: publishOrchestrationState,
+    changed: (record) => {
+      publishOrchestrationState(record)
+      if (record.lifecycle?.status === 'stopped') orchestrationWaker.orchestrationStopped(record)
+    },
     log: mainLog('orchestration control')
   })
   // Wakes an orchestrator when its ticket sessions finish, fail or ask (#35). Every session's
@@ -574,6 +577,19 @@ void app.whenReady().then(async () => {
       return found ? { path: found.path, files: found.record.filesTouched.length } : undefined
     },
     mayWake: (orchestratorNodeId) => orchestrationController.mayWake(orchestratorNodeId),
+    stall: {
+      records: orchestrationRecords,
+      session: (nodeId) => {
+        const snapshot = agentEvents.snapshot(nodeId)
+        return snapshot
+          ? {
+              status: snapshot.status,
+              backgroundTasks: snapshot.backgroundTasks,
+              waiting: snapshot.approval !== null || snapshot.decisionRequests.length > 0
+            }
+          : undefined
+      }
+    },
     log: mainLog('orchestrator wake')
   })
   // Routing by difficulty tier (#36): the user's tier mapping, the provider's picker as last seen, and
@@ -663,7 +679,8 @@ void app.whenReady().then(async () => {
           ? {
               status: snapshot.status,
               ...(snapshot.approval ? { permission: { title: snapshot.approval.title } } : {}),
-              questions: snapshot.decisionRequests
+              questions: snapshot.decisionRequests,
+              backgroundTasks: snapshot.backgroundTasks
             }
           : undefined
       },
@@ -681,7 +698,7 @@ void app.whenReady().then(async () => {
         return snapshot ? latestTurnAnswer(snapshot) : undefined
       }
     },
-    onTicketSpawned: (nodeId, binding) => orchestrationWaker.bind(nodeId, binding),
+    onTicketSpawned: (nodeId, binding, options) => orchestrationWaker.bind(nodeId, binding, options),
     onTicketAbandoned: (nodeId) => orchestrationWaker.unbind(nodeId),
     // A failed start's session is unbound by then, so the wake is addressed by its own binding.
     onTicketStartSettled: (binding, outcome) => orchestrationWaker.report(binding, outcome),
@@ -819,6 +836,7 @@ void app.whenReady().then(async () => {
   // A stopped session publishes nothing on its way out; messaging must still drop its turn state.
   agentEvents.onClosed((id) => {
     sessionMessenger.sessionClosed(id)
+    orchestrationWaker.sessionClosed(id)
     // A stopped ticket session leaves the machine-wide count without an `exited` event.
     orchestratorEndpoint.machineSessionsChanged()
   })

@@ -80,6 +80,8 @@ export type TicketSpawnSettlement =
       effort?: string
       /** What the caller should know but that did not stop the start. */
       warnings: string[]
+      /** The session runs on another model or effort than requested; `warnings` names it. */
+      mismatch?: true
     }
   | {
       ok: false
@@ -278,12 +280,12 @@ export function createTicketSpawner(options: TicketSpawnerOptions): TicketSpawne
     // Confirmed, not requested: what the session reports is what the caller is told.
     const settle = (answer: { nodeId: string; conversationId: string }): TicketSpawnSettlement => {
       const running = options.session(answer.nodeId)
-      const confirmed = [...warnings]
+      const mismatches: string[] = []
       if (running?.model && running.model !== request.model) {
-        confirmed.push(`the session runs on model "${running.model}", not "${request.model}"`)
+        mismatches.push(`the session runs on model "${running.model}", not "${request.model}"`)
       }
       if (running?.effort && running.effort !== request.effort) {
-        confirmed.push(`the session runs at effort "${running.effort}", not "${request.effort}"`)
+        mismatches.push(`the session runs at effort "${running.effort}", not "${request.effort}"`)
       }
       return {
         ok: true,
@@ -295,7 +297,8 @@ export function createTicketSpawner(options: TicketSpawnerOptions): TicketSpawne
         },
         ...(running?.model ? { model: running.model } : {}),
         ...(running?.effort ? { effort: running.effort } : {}),
-        warnings: confirmed
+        warnings: [...warnings, ...mismatches],
+        ...(mismatches.length > 0 ? { mismatch: true as const } : {})
       }
     }
 

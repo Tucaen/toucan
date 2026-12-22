@@ -50,6 +50,7 @@ import {
   type SpawnInput,
   type SpawnReservation,
   type TicketRoute,
+  type TicketRunStart,
   type TicketRunState,
   type TicketSession,
   type TicketStartWake,
@@ -86,7 +87,7 @@ import {
   createOrchestrationPacingCoordinator,
   type OrchestrationPacingCoordinator
 } from './orchestration-pacing-coordinator'
-import type { TicketBinding } from './orchestration-wake'
+import type { TicketBinding } from './ticket-binding'
 import { createPairingToken, pairingTokenMatches, presentedPairingToken } from './remote/pairing'
 import type { TicketSpawner } from './ticket-spawner'
 import type { UnrecordedAttempt } from '../shared/orchestration-cleanup'
@@ -160,6 +161,8 @@ export interface TicketSessionState {
   permission?: { title: string }
   /** Pending provider-native questions, the head first; `followup` may answer the head one. */
   questions: AgentDecisionRequest[]
+  /** Background work the session has running; absent when Toucan does not say. */
+  backgroundTasks?: number
 }
 
 /** Main's reach into ticket sessions for `status`, `outcome` and `followup` (#35). */
@@ -231,15 +234,17 @@ export interface OrchestratorEndpointOptions {
   /**
    * A ticket session is linked to its ticket - as soon as the canvas holds it, before it is up
    * (#1) - so the orchestrator wake starts reporting its events. Called again once its
-   * conversation id is known; the binding replaces the earlier one.
+   * conversation id is known; the binding replaces the earlier one. `starting` until the start has
+   * settled; an adopted session is not.
    */
-  onTicketSpawned?(nodeId: string, binding: TicketBinding): void
+  onTicketSpawned?(nodeId: string, binding: TicketBinding, options: { starting: boolean }): void
   /** A start Toucan treated as failed was unlinked: the wake stops reporting that session. */
   onTicketAbandoned?(nodeId: string): void
   /**
-   * A spawn's start has settled: the orchestrator is woken with how, since its `spawn` call
-   * answered as soon as the attempt was recorded (Tucaen/toucan#3). A cancelled start - its attempt
-   * replaced or discarded - is not reported.
+   * A spawn's start has settled, long after its `spawn` call answered (Tucaen/toucan#3): the
+   * orchestrator is woken with a failed one, or one on another model or effort than asked. A normal
+   * one is only recorded, for `status`. A cancelled start - its attempt replaced or discarded - is
+   * not reported.
    */
   onTicketStartSettled?(binding: TicketBinding, outcome: TicketStartWake): void
   /** A spawn wrote its session into the record or hit its budget; the orchestrator node's controls re-read it. */
@@ -588,13 +593,17 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
     if ('refusal' in written) return written.refusal
     options.spawned?.(written.record)
     if (session.nodeId) {
-      options.onTicketSpawned?.(session.nodeId, {
-        orchestratorNodeId: grant.nodeId,
-        ticketId,
-        provider: grant.provider,
-        orchestration: key,
-        ...(session.conversationId ? { conversationId: session.conversationId } : {})
-      })
+      options.onTicketSpawned?.(
+        session.nodeId,
+        {
+          orchestratorNodeId: grant.nodeId,
+          ticketId,
+          provider: grant.provider,
+          orchestration: key,
+          ...(session.conversationId ? { conversationId: session.conversationId } : {})
+        },
+        { starting: false }
+      )
     }
     const adopted = written.record.tickets.find((candidate) => candidate.id === ticketId)
     return {
@@ -898,14 +907,14 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         orchestration: key,
         ...(session.conversationId ? { conversationId: session.conversationId } : {})
       })
-      const link = (session: TicketSession, state: TicketRunState): Promise<void> => {
+      const link = (session: TicketSession, state: TicketRunState, start?: TicketRunStart): Promise<void> => {
         const write = async (): Promise<void> => {
           if (cancelled) return
           const written = await options.records.update(key, (current) => {
             const value =
               current &&
               (recorded
-                ? updateTicketSession(current, ticket.id, session, now(), state)
+                ? updateTicketSession(current, ticket.id, session, now(), state, start)
                 : recordTicketSession(current, ticket.id, session, now(), spawnedRoute, state))
             return { value, result: value }
           })
@@ -919,7 +928,7 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
           if (session.nodeId) {
             // The session is on the canvas, and counted live, from here on.
             releaseSlot()
-            options.onTicketSpawned?.(session.nodeId, bindingFor(session))
+            options.onTicketSpawned?.(session.nodeId, bindingFor(session), { starting: state === 'starting' })
           }
         }
         return inOrder(write)
@@ -963,8 +972,8 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         return { status: 502, body: { ok: false, error: spawned.error } }
       }
 
-      // What the start comes to is recorded, and the orchestrator woken with it, long after this
-      // call answered. A record that cannot be written is logged; the wake goes out regardless.
+      // What the start comes to is recorded, and reported, long after this call answered. A record
+      // that cannot be written is logged; a wake goes out regardless.
       const recording = async (what: string, write: () => Promise<void>): Promise<void> => {
         try {
           await write()
@@ -976,12 +985,16 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         .then(async (outcome) => {
           if (cancelled) return
           if (outcome.ok) {
-            await recording('the started session', () => link(outcome.session, 'started'))
-            options.onTicketStartSettled?.(bindingFor(outcome.session), {
-              kind: 'started',
+            const started: TicketRunStart = {
               ...(outcome.model ? { model: outcome.model } : {}),
               ...(outcome.effort ? { effort: outcome.effort } : {}),
               warnings: outcome.warnings
+            }
+            await recording('the started session', () => link(outcome.session, 'started', started))
+            options.onTicketStartSettled?.(bindingFor(outcome.session), {
+              kind: 'started',
+              ...(outcome.mismatch ? { mismatch: true } : {}),
+              ...started
             })
           } else if (!outcome.cancelled) {
             await recording('the failed start', abandon)
@@ -1328,6 +1341,9 @@ export function createOrchestratorEndpoint(options: OrchestratorEndpointOptions)
         state: !ticket.session
           ? 'not spawned'
           : (live?.status ?? (lastRunStarting(ticket) && !dead ? 'starting' : 'not running')),
+        // No wake follows a normal start or a turn that left background work running; both are read here.
+        start: (ticket.session && ticket.runs?.at(-1)?.start) ?? null,
+        backgroundTasks: live?.backgroundTasks ?? 0,
         permissionPrompt: live?.permission ? { title: live.permission.title, answeredBy: 'human' } : null,
         questions: live?.questions ?? []
       }

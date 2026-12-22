@@ -156,6 +156,27 @@ export interface TicketRun {
   branch?: string
   /** The attempt was discarded: its session stopped, worktree removed and branch deleted. */
   discarded?: true
+  /** What the session came up with; absent while it is starting and on runs recorded before this existed. */
+  start?: TicketRunStart
+  /**
+   * The orchestrator is still owed this run's result: it is starting, its turn is in flight, or its
+   * last turn left background work running - and the orchestrator was not told of its silence. Recorded so that after a restart, which forgets the
+   * session's events, an interrupted session can be told from one awaiting review
+   * (`src/main/orchestration-stall.ts`).
+   */
+  resultOwed?: true
+}
+
+/**
+ * How a ticket session's start came out. A normal start wakes nobody, so this is where the
+ * orchestrator reads it: `status` shows it as the ticket's `start`.
+ */
+export interface TicketRunStart {
+  /** The model and effort the running session reported. */
+  model?: string
+  effort?: string
+  /** What did not stop the start but the orchestrator should know. */
+  warnings?: readonly string[]
 }
 
 /**
@@ -878,6 +899,16 @@ function isTicketSession(value: unknown): value is TicketSession {
   return isRecord(value) && [value.nodeId, value.conversationId, value.worktreePath, value.branch].every(optionalString)
 }
 
+function isTicketRunStart(value: unknown): value is TicketRunStart {
+  return (
+    isRecord(value) &&
+    optionalString(value.model) &&
+    optionalString(value.effort) &&
+    (value.warnings === undefined ||
+      (Array.isArray(value.warnings) && value.warnings.every((warning) => typeof warning === 'string')))
+  )
+}
+
 function isTicketRun(value: unknown): value is TicketRun {
   return (
     isRecord(value) &&
@@ -886,6 +917,8 @@ function isTicketRun(value: unknown): value is TicketRun {
     optionalString(value.worktreePath) &&
     optionalString(value.branch) &&
     (value.discarded === undefined || value.discarded === true) &&
+    (value.resultOwed === undefined || value.resultOwed === true) &&
+    (value.start === undefined || isTicketRunStart(value.start)) &&
     (value.state === undefined || value.state === 'starting' || value.state === 'started') &&
     (value.provider === undefined || isAgentProvider(value.provider)) &&
     (value.route === undefined || typeof parseRoute(value.route) !== 'string')
@@ -1374,7 +1407,7 @@ export function recordTicketSession(
 ): OrchestrationRecord {
   const run: TicketRun = {
     ...(session.conversationId ? { conversationId: session.conversationId } : {}),
-    ...(state === 'starting' ? { state } : {}),
+    ...(state === 'starting' ? { state, resultOwed: true as const } : {}),
     provider: record.provider,
     ...(route ? { route } : {}),
     ...(session.nodeId ? { nodeId: session.nodeId } : {}),
@@ -1406,7 +1439,7 @@ export function recordTicketSession(
  * A spawn records its attempt once the worktree exists (Tucaen/toucan#3), before the canvas holds
  * a node, so the branch - fresh for every attempt - is what names it until then.
  */
-function isRecordedAttempt(recorded: TicketSession | undefined, session: TicketSession): boolean {
+export function isRecordedAttempt(recorded: TicketSession | undefined, session: TicketSession): boolean {
   if (!recorded) return false
   if (recorded.nodeId && session.nodeId) return recorded.nodeId === session.nodeId
   return recorded.branch !== undefined && recorded.branch === session.branch
@@ -1421,7 +1454,8 @@ export function updateTicketSession(
   ticketId: string,
   session: TicketSession,
   now: string,
-  state: TicketRunState
+  state: TicketRunState,
+  start?: TicketRunStart
 ): OrchestrationRecord {
   const tickets = record.tickets.map((ticket) => {
     if (ticket.id !== ticketId || !ticket.session || !isRecordedAttempt(ticket.session, session)) return ticket
@@ -1439,12 +1473,38 @@ export function updateTicketSession(
               ...(session.conversationId ? { conversationId: session.conversationId } : {}),
               ...(session.nodeId ? { nodeId: session.nodeId } : {}),
               ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
-              ...(session.branch ? { branch: session.branch } : {})
+              ...(session.branch ? { branch: session.branch } : {}),
+              ...(start ? { start } : {})
             }
           ]
         : runs
     }
   })
+  return { ...record, tickets, updatedAt: now }
+}
+
+/**
+ * Records whether the ticket's current attempt still owes the orchestrator a result
+ * (`TicketRun.resultOwed`). The same record comes back when nothing changes, so the store writes
+ * nothing; an attempt already replaced is left alone.
+ */
+export function recordResultOwed(
+  record: OrchestrationRecord,
+  ticketId: string,
+  session: TicketSession,
+  owed: boolean,
+  now: string
+): OrchestrationRecord {
+  const ticket = record.tickets.find((candidate) => candidate.id === ticketId)
+  const last = ticket?.runs?.at(-1)
+  if (!ticket || !last || !isRecordedAttempt(ticket.session, session) || (last.resultOwed === true) === owed) {
+    return record
+  }
+  const { resultOwed: _resultOwed, ...rest } = last
+  const run: TicketRun = owed ? { ...rest, resultOwed: true } : rest
+  const tickets = record.tickets.map((candidate) =>
+    candidate === ticket ? { ...ticket, runs: [...ticket.runs!.slice(0, -1), run] } : candidate
+  )
   return { ...record, tickets, updatedAt: now }
 }
 
@@ -1850,7 +1910,9 @@ export function orchestratorInstruction(paths: {
     'Never implement, edit project files or run a test suite yourself: any change to the project, however small, becomes a ticket, and verification runs in its ticket session.',
     'Before a merge, decide from the risk of the change how much to verify: skip the full suite for a change that cannot plausibly break a test (prose, comments, copy, assets), since CI runs it anyway, and ask for the full suite or an affected subset only when the risk is real; a failed run still blocks the merge.',
     'Keep your turns short - read state, decide, dispatch - because wakes and the human queue behind a busy turn.',
-    'Spawn ticket sessions through Toucan; end your turn when waiting for them. Toucan wakes you on their events.',
+    'Spawn ticket sessions through Toucan; end your turn when waiting for them. Toucan wakes you when one completes, fails, is cancelled or asks something, when a start fails or comes up on another model or effort than you asked for, and once when an unfinished one has shown no activity for a long time.',
+    'No wake follows a normal start, or a turn that ended with background work still running: read `start` and `backgroundTasks` in `status`.',
+    'On a no-activity wake read `status` and `outcome` first, then follow up or report it; never kill or respawn the ticket by reflex.',
     `Use \`${cli} followup --ticket <id> --text <text>\` for questions, a pre-merge test run when the risk calls for one, and conflict recovery; it never answers a tool-permission prompt.`,
     'Those prompts wait for the human and belong on the review list.',
     `Merge a tested ticket with \`${cli} merge --ticket <id> --tested <commit>\`, which fast-forwards, pushes, records and cleans up;`,
@@ -1868,14 +1930,25 @@ export function orchestratorInstruction(paths: {
  * three ways, or it raised something only an answer unblocks - a question the orchestrator may
  * answer with `followup`, or a tool-permission prompt that stays with the human. Every spawn
  * answers before its session is up (Tucaen/toucan#3), so two more report how its start settled:
- * `started`, or `start-failed` (Toucan unlinked the attempt, so the ticket is free to spawn again).
+ * `started`, only when `startWakes` says so, or `start-failed` (Toucan unlinked the attempt, so the
+ * ticket is free to spawn again). `stalled` is the one kind no event raises: nothing has happened
+ * for `TICKET_STALL_MS` while the session still owes its result.
  */
 export type TicketWakeKind =
-  'completed' | 'failed' | 'cancelled' | 'question' | 'permission' | 'started' | 'start-failed'
+  'completed' | 'failed' | 'cancelled' | 'question' | 'permission' | 'started' | 'start-failed' | 'stalled'
 
-/** How a spawn's start settled, as the orchestrator is woken with it. */
+/**
+ * How long a ticket session that still owes its result may show no activity before the orchestrator
+ * is woken about it, once. Every message, tool call and background-task change counts as activity,
+ * so only silence is measured, never how long a turn takes.
+ */
+export const TICKET_STALL_MS = 30 * 60_000
+
+/** How a spawn's start settled. Whether the orchestrator is woken with it is `startWakes`' answer. */
 export interface TicketStartWake {
   kind: 'started' | 'start-failed'
+  /** The session runs on another model or effort than the spawn asked for; `warnings` says which. */
+  mismatch?: boolean
   /** Why the start failed. */
   reason?: string
   /** What the failed start left behind or removed; never cut short like `reason`. */
@@ -1887,22 +1960,42 @@ export interface TicketStartWake {
   warnings?: readonly string[]
 }
 
-export interface TicketWakeEvent extends Omit<Partial<TicketStartWake>, 'kind'> {
+/**
+ * Whether a settled start is worth an orchestrator turn. A start that went as asked is not: of 473
+ * such turns measured, 450 did nothing. What it reported stays readable in `status` (`start`).
+ */
+export function startWakes(event: TicketStartWake): boolean {
+  return event.kind === 'start-failed' || event.mismatch === true
+}
+
+export interface TicketWakeEvent extends Omit<Partial<TicketStartWake>, 'kind' | 'mismatch'> {
   ticketId: string
   kind: TicketWakeKind
   /** A failed or cancelled turn's own short reason, never transcript text. */
   reason?: string
-  /** A completed turn's background work still running: its result comes with a later wake. */
+  /** `stalled`: how long the session has shown no activity. */
+  quietMs?: number
+  /** `stalled`: the session's live state, `not running` when Toucan runs none. */
+  state?: string
+  /** `stalled`: background work the session still has running. */
   backgroundTasks?: number
   /** Filled in when the prompt is built, from the ticket session's outcome record. */
   outcome?: { path: string; files: number }
 }
 
-/** Which session events wake the orchestrator; every other event is none of its business. */
-export function ticketWakeKind(event: { type: string; errorKind?: string }): TicketWakeKind | null {
+/**
+ * Which session events wake the orchestrator; every other event is none of its business. A turn that
+ * ended with background work still running is not the ticket's result: the turn that work wakes
+ * reports it, and the stall wake covers work that never reports back.
+ */
+export function ticketWakeKind(event: {
+  type: string
+  errorKind?: string
+  backgroundTasks?: number
+}): TicketWakeKind | null {
   switch (event.type) {
     case 'turn_complete':
-      return 'completed'
+      return event.backgroundTasks ? null : 'completed'
     case 'turn_failed':
       return event.errorKind === 'rate_limit' || event.errorKind === 'usage_limit' ? null : 'failed'
     case 'turn_cancelled':
@@ -1933,11 +2026,18 @@ function wakeLine(event: TicketWakeEvent): string {
     ? ` - ${event.outcome.files} file${event.outcome.files === 1 ? '' : 's'} - outcome record ${event.outcome.path}`
     : ` - run outcome --ticket ${event.ticketId} for its outcome record`
   switch (event.kind) {
-    case 'completed': {
+    case 'completed':
+      return `${ticket} completed${outcome}`
+    case 'stalled': {
+      const minutes = Math.floor((event.quietMs ?? 0) / 60_000)
       const pending = event.backgroundTasks
-      return pending
-        ? `${ticket} completed (background work pending: ${pending} task${pending === 1 ? '' : 's'})${outcome}`
-        : `${ticket} completed${outcome}`
+      const background = pending
+        ? `background work pending: ${pending} task${pending === 1 ? '' : 's'}`
+        : 'no background work pending'
+      return (
+        `${ticket} has shown no activity for ${minutes} minutes (session ${event.state ?? 'not running'}, ${background})` +
+        ` - read status and outcome --ticket ${event.ticketId}, then follow up or report it; never kill or respawn it by reflex`
+      )
     }
     case 'failed':
     case 'cancelled': {

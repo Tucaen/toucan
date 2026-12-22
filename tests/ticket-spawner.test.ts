@@ -144,6 +144,18 @@ test('a spawn creates the worktree, guards it, runs setup and then starts the ch
   assert.ok(started.prompt.includes(`D:\\project-${branch34}`))
 })
 
+test('a session on another model or effort is marked as a mismatch; a routine warning is not', async () => {
+  const other = await settle(harness({ session: () => ({ model: 'claude-sonnet-5-5', effort: 'high' }) }).spawner)
+  assert.ok(other.ok)
+  assert.equal(other.mismatch, true)
+  assert.deepEqual(other.warnings, ['the session runs on model "claude-sonnet-5-5", not "claude-opus-5-5"'])
+
+  const unprepared = await settle(harness({ project: async () => ({ id: 'project-1' }) }).spawner)
+  assert.ok(unprepared.ok)
+  assert.equal(unprepared.mismatch, undefined)
+  assert.match(unprepared.warnings[0], /no setup command/)
+})
+
 test('a spawn answers once the attempt is recorded, before the setup command and the canvas are done', async () => {
   let finishSetup: (() => void) | undefined
   const { spawner, log } = harness({

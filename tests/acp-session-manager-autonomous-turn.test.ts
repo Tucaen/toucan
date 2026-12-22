@@ -81,7 +81,7 @@ async function until<T>(get: () => Promise<T | undefined> | T | undefined): Prom
   throw new Error('condition not reached')
 }
 
-test('a turn the agent resumes on a task notification refreshes the record and wakes the orchestrator', async () => {
+test('a turn the agent resumes on a task notification refreshes the record and wakes the orchestrator once', async () => {
   const appPath = mkdtempSync(join(tmpdir(), 'toucan-autonomous-turn-'))
   backgroundTaskAdapter(appPath)
   const broker = createAgentEventBroker()
@@ -136,8 +136,8 @@ test('a turn the agent resumes on a task notification refreshes the record and w
     assert.equal(first.turns, 1)
     assert.equal(first.commit, '08a06f0')
     assert.equal(first.lastResult, 'The full suite is running in the background.')
-    await until(() => delivered.length === 1 || undefined)
-    assert.match(delivered[0], /#CIC-33 completed \(background work pending: 1 task\)/)
+    await waker.idle()
+    assert.deepEqual(delivered, [], 'a turn that left background work running is not the result')
     // The turn is over but its shell is not: the count is live state, not only a turn_complete field.
     assert.deepEqual(manager.backgroundWork(), [{ id: 'node-1', tasks: 1, byType: { local_bash: 1 } }])
     assert.equal(broker.snapshot('node-1')?.backgroundTasks, 1)
@@ -149,13 +149,12 @@ test('a turn the agent resumes on a task notification refreshes the record and w
     assert.equal(second.commit, 'ab543d1')
     assert.equal(second.turns, 1, 'a task notification is not an ask, so it does not count as one')
     assert.deepEqual(second.filesTouched, ['src/a.ts', 'src/b.ts'])
-    await until(() => delivered.length === 2 || undefined)
-    assert.match(delivered[1], /#CIC-33 completed - /)
-    assert.doesNotMatch(delivered[1], /background work pending/)
+    await until(() => delivered.length === 1 || undefined)
+    assert.match(delivered[0], /#CIC-33 completed - /)
 
     // The placeholder result and the trailing idle close nothing: the cycle was already closed once.
     await waker.idle()
-    assert.equal(delivered.length, 2)
+    assert.equal(delivered.length, 1)
     assert.equal(records.filter((record) => record.lastResult === 'Final report: all green.').length, 1)
 
     const snapshot = broker.snapshot('node-1')

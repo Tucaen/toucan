@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   abandonTicketSession,
   applyPlan,
+  isOrchestrationRecord,
+  recordResultOwed,
   recordTicketSession,
   updateTicketSession,
   type OrchestrationRecord
@@ -22,11 +24,28 @@ describe('a ticket session recorded while it starts', () => {
   it('is a starting run, then settles with its conversation id', () => {
     const recorded = recordTicketSession(base(), '1', early, 'now', undefined, 'starting')
     expect(recorded.tickets[0].session).toEqual(early)
-    expect(recorded.tickets[0].runs).toEqual([{ state: 'starting', provider: 'claude', ...early }])
+    expect(recorded.tickets[0].runs).toEqual([{ state: 'starting', resultOwed: true, provider: 'claude', ...early }])
 
     const settled = updateTicketSession(recorded, '1', { ...early, conversationId: 'c-1' }, 'later', 'started')
     expect(settled.tickets[0].session).toEqual({ ...early, conversationId: 'c-1' })
-    expect(settled.tickets[0].runs).toEqual([{ conversationId: 'c-1', provider: 'claude', ...early }])
+    expect(settled.tickets[0].runs).toEqual([{ conversationId: 'c-1', resultOwed: true, provider: 'claude', ...early }])
+  })
+
+  it('keeps what the session came up with, readable back from disk', () => {
+    const recorded = recordTicketSession(base(), '1', early, 'now', undefined, 'starting')
+    const start = { model: 'claude-opus-5-5', effort: 'high', warnings: ['no setup command'] }
+    const settled = updateTicketSession(recorded, '1', early, 'later', 'started', start)
+    expect(settled.tickets[0].runs?.at(-1)?.start).toEqual(start)
+    expect(isOrchestrationRecord(JSON.parse(JSON.stringify(settled)))).toBe(true)
+  })
+
+  it('owes its result until told otherwise, and an unchanged answer writes nothing', () => {
+    const recorded = recordTicketSession(base(), '1', early, 'now', undefined, 'starting')
+    expect(recordResultOwed(recorded, '1', early, true, 'later')).toBe(recorded)
+    const settled = recordResultOwed(recorded, '1', early, false, 'later')
+    expect(settled.tickets[0].runs?.at(-1)).not.toHaveProperty('resultOwed')
+    expect(recordResultOwed(settled, '1', { ...early, nodeId: 'node-0' }, true, 'later')).toBe(settled)
+    expect(recordResultOwed(settled, '1', early, true, 'later').tickets[0].runs?.at(-1)?.resultOwed).toBe(true)
   })
 
   it('leaves a ticket that moved on to another node alone', () => {
@@ -61,11 +80,11 @@ describe('a ticket session recorded while it starts', () => {
 
   it('is recorded by its branch before it has a node, and the node fills in later', () => {
     const recorded = recordTicketSession(base(), '1', attempt, 'now', undefined, 'starting')
-    expect(recorded.tickets[0].runs).toEqual([{ state: 'starting', provider: 'claude', ...attempt }])
+    expect(recorded.tickets[0].runs).toEqual([{ state: 'starting', resultOwed: true, provider: 'claude', ...attempt }])
 
     const linked = updateTicketSession(recorded, '1', early, 'later', 'starting')
     expect(linked.tickets[0].session).toEqual(early)
-    expect(linked.tickets[0].runs).toEqual([{ state: 'starting', provider: 'claude', ...early }])
+    expect(linked.tickets[0].runs).toEqual([{ state: 'starting', resultOwed: true, provider: 'claude', ...early }])
 
     // Another attempt's branch is not this one, node or not.
     const other = updateTicketSession(recorded, '1', { ...early, branch: 'ticket/1-2' }, 'later', 'started')

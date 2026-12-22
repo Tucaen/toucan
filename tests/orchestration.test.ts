@@ -263,6 +263,14 @@ test('the orchestrator instruction says to end the turn after spawning and wait 
   assert.match(instruction, /never answers a tool-permission prompt/i)
 })
 
+test('the orchestrator instruction says what wakes it, what does not, and never to kill a silent ticket by reflex', () => {
+  const instruction = orchestratorInstruction({ cliPath: 'cli.mjs', skillPath: 'SKILL.md' })
+  assert.match(instruction, /No wake follows a normal start, or a turn that ended with background work still running/)
+  assert.match(instruction, /read `start` and `backgroundTasks` in `status`/)
+  assert.match(instruction, /On a no-activity wake read `status` and `outcome` first/)
+  assert.match(instruction, /never kill or respawn the ticket by reflex/)
+})
+
 test('the orchestrator instruction merges only through Toucan, never its own Git push', () => {
   const instruction = orchestratorInstruction({ cliPath: 'cli.mjs', skillPath: 'SKILL.md' })
   assert.ok(instruction.includes('node "cli.mjs" merge --ticket <id> --tested <commit>'))

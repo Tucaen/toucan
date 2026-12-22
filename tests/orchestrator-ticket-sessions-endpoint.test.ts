@@ -184,6 +184,20 @@ test('status lists every ticket session with its state, pending permission promp
   }
 })
 
+// No wake follows a turn that left background work running, so `status` is where it is read.
+test('status counts the background work a settled-looking session still has running', async () => {
+  const { endpoint, grant } = await spawned({ 'node-34': { status: 'ready', questions: [], backgroundTasks: 2 } })
+  try {
+    const [first, second] = (await call(grant, 'status')).body.tickets
+    assert.equal(first.state, 'ready')
+    assert.equal(first.backgroundTasks, 2)
+    assert.equal(second.backgroundTasks, 0)
+    assert.equal(second.start, null)
+  } finally {
+    await endpoint.close()
+  }
+})
+
 test('status reads a ticket session Toucan is not running as not running', async () => {
   const { endpoint, grant } = await spawned({})
   try {
