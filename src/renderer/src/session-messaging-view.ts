@@ -3,6 +3,7 @@ import { LINEAGE_SOURCE_HANDLE, LINEAGE_TARGET_HANDLE } from './conversation-lin
 import {
   queuedNote,
   sessionMessagingShortId,
+  type DeliveredSessionMessage,
   type SessionMessage,
   type SessionMessagingEvent
 } from '../../shared/session-messaging'
@@ -65,10 +66,19 @@ export function dismissNotice(view: SessionMessagingView, key: string): SessionM
 
 export type MessagingEntryTone = 'ask' | 'reply' | 'implicit' | 'closed' | 'dropped'
 
-/** One labelled line in a session's chat. */
+/** One labelled message in a session's chat. */
 export interface SessionMessagingEntry {
   key: string
   messageId: string
+  /** The exchange it belongs to: an ask's own id, or the id of the ask a reply answers. */
+  askId: string
+  kind: SessionMessage['kind']
+  /** Which way it went, seen from this chat. */
+  sent: boolean
+  /** Not delivered yet, so its recipient's transcript does not hold it. */
+  queued: boolean
+  /** Something is still to come: a delivery, or an answer. */
+  open: boolean
   at: string
   tone: MessagingEntryTone
   /** "Question to ...", "Reply from ..." - which way, and with whom. */
@@ -78,47 +88,70 @@ export interface SessionMessagingEntry {
   status?: string
 }
 
-function party(title: string, nodeId: string): string {
-  return `${title} (${sessionMessagingShortId(nodeId)})`
+function party(title: string, shortId: string): string {
+  return `${title} (${shortId})`
+}
+
+/** How a message presents itself, whether it is known from an event or read back from its prompt. */
+function presentation(
+  message: Pick<SessionMessage, 'kind' | 'replyKind'>,
+  sent: boolean,
+  other: string
+): Pick<SessionMessagingEntry, 'tone' | 'label'> {
+  const direction = sent ? 'to' : 'from'
+  if (message.kind === 'ask') return { tone: 'ask', label: `Question ${direction} ${other}` }
+  switch (message.replyKind) {
+    case 'implicit':
+      return { tone: 'implicit', label: `Implicit reply ${direction} ${other}` }
+    case 'closed':
+      // Toucan's own word, not the target's: nobody sent it, so it names the target that left.
+      return { tone: 'closed', label: `No reply: ${other} left the canvas` }
+    default:
+      return { tone: 'reply', label: `Reply ${direction} ${other}` }
+  }
 }
 
 function entryFor(message: SessionMessage, nodeId: string): SessionMessagingEntry | undefined {
   const sent = message.from === nodeId
   if (!sent && message.to !== nodeId) return undefined
-  const base = {
+  const other = sent
+    ? party(message.toTitle, sessionMessagingShortId(message.to))
+    : party(message.fromTitle, sessionMessagingShortId(message.from))
+  const { tone, label } = presentation(message, sent, other)
+  const queued = message.delivery === 'queued'
+  const dropped = message.kind === 'reply' && message.delivery === 'dropped'
+  const status = dropped
+    ? 'not delivered: the asker left the canvas'
+    : queued
+      ? message.queuedBecause
+        ? queuedNote(message.queuedBecause)
+        : 'queued'
+      : isOpenAsk(message)
+        ? 'awaiting a reply'
+        : undefined
+  return {
     key: `${message.id}:${sent ? 'out' : 'in'}`,
     messageId: message.id,
+    askId: message.askId ?? message.id,
+    kind: message.kind,
+    sent,
+    queued,
+    open: message.kind === 'ask' ? isOpenAsk(message) : queued,
     at: message.createdAt,
-    text: message.text
+    tone: dropped && tone === 'reply' ? 'dropped' : tone,
+    label,
+    text: message.text,
+    status
   }
-  const other = sent ? party(message.toTitle, message.to) : party(message.fromTitle, message.from)
-  const queued =
-    message.delivery === 'queued' ? (message.queuedBecause ? queuedNote(message.queuedBecause) : 'queued') : undefined
-  if (message.kind === 'ask') {
-    const status = queued ?? (message.answered ? undefined : 'awaiting a reply')
-    return { ...base, tone: 'ask', label: sent ? `Question to ${other}` : `Question from ${other}`, status }
-  }
-  const dropped = message.delivery === 'dropped' ? 'not delivered: the asker left the canvas' : undefined
-  const status = dropped ?? queued
-  switch (message.replyKind) {
-    case 'implicit':
-      return {
-        ...base,
-        tone: 'implicit',
-        label: sent ? `Implicit reply to ${other}` : `Implicit reply from ${other}`,
-        status
-      }
-    case 'closed':
-      // Toucan's own word, not the target's: nobody sent it, so it names the target that left.
-      return { ...base, tone: 'closed', label: `No reply: ${other} left the canvas`, status }
-    default:
-      return {
-        ...base,
-        tone: dropped ? 'dropped' : 'reply',
-        label: sent ? `Reply to ${other}` : `Reply from ${other}`,
-        status
-      }
-  }
+}
+
+/** The entry of a message this session received, read back from the prompt that delivered it. */
+export function deliveredEntry(
+  message: DeliveredSessionMessage,
+  at: string
+): Pick<SessionMessagingEntry, 'at' | 'tone' | 'label' | 'text'> {
+  const other = message.sender ? party(message.sender.title, message.sender.shortId) : 'the asked session'
+  return { at, text: message.text, ...presentation(message, false, other) }
 }
 
 /** Every message this session sent or received, oldest first. */

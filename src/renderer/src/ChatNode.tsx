@@ -86,7 +86,13 @@ import { useCheckoutBranch } from './use-checkout-branch'
 import { describeGitBranch } from '../../shared/git-branch'
 import { ProviderRateLimitsContext } from './provider-rate-limits'
 import { SessionMessagingContext } from './session-messaging-context'
-import { SessionMessagingEntries, SessionMessagingNotices, type ChatMessagingProps } from './SessionMessagingEntries'
+import {
+  PendingSessionMessages,
+  SessionMessageCard,
+  SessionMessagingNoticeCard,
+  type ChatMessagingProps
+} from './SessionMessagingEntries'
+import { messagingCliOutput, placeSessionMessages } from './session-messaging-placement'
 import { messagingEntriesFor, messagingNoticesFor } from './session-messaging-view'
 import { describeSessionUsage } from '../../shared/session-usage'
 import VoiceInput from './VoiceInput'
@@ -99,6 +105,7 @@ import { useRoutineDelegation } from './routine-delegation-context'
 import { routineDelegationRequest, type AgentRoutineDelegation } from '../../shared/routine-delegation'
 import { ORCHESTRATOR_ROLE } from '../../shared/orchestration'
 import { isToucanOriginText } from '../../shared/toucan-origin'
+import { parseSessionMessagePrompt } from '../../shared/session-messaging'
 import { usePromptEditor, type ComposerFileMentions } from './use-prompt-editor'
 import PromptTextarea from './PromptTextarea'
 import ComposerQueue from './ComposerQueue'
@@ -999,7 +1006,9 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
   const hasPinned = Boolean(session.pinned)
   useFindBarBelowPinned(rootRef, pinnedRef, hasPinned)
   const searchContentKey = useMutationContentKey(scrollRef, search?.open ?? false)
-  const transcriptEntries = useMemo(() => {
+  const messagingEntries = messaging?.entries
+  const messagingNotices = messaging?.notices
+  const { rows: transcriptEntries, pending: pendingMessages } = useMemo(() => {
     const entries = [
       ...transcript.messages.map((message) => ({
         type: 'message' as const,
@@ -1031,17 +1040,45 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
       unordered.flatMap((entry) => (entry.type === 'outcome' ? [{ turn: entry.outcome.turn, entry }] : [])),
       (entry) => entry.type === 'message' && isDeliveredPrompt(entry.message)
     )
+    const withMessages = placeSessionMessages(
+      [...placed, ...unordered.filter((entry) => entry.type !== 'outcome')],
+      (entry) => {
+        if (entry.type === 'activity') {
+          return { seenAt: entry.activity.startedAt, cliOutput: messagingCliOutput(entry.activity) }
+        }
+        if (entry.type === 'outcome') return {}
+        const { message } = entry
+        const prompt = isDeliveredPrompt(message)
+        return {
+          seenAt: message.receivedAt,
+          prompt,
+          delivered: prompt ? parseSessionMessagePrompt(message.text) : undefined,
+          answer: message.role === 'assistant' ? message.text : undefined
+        }
+      },
+      messagingEntries ?? [],
+      messagingNotices ?? []
+    )
     // Merging is a transcript-order concern, not a message-list one: what separates two
     // deliberations is the tool call or the prose that landed between them.
-    return mergeReasoningEntries(
-      [...placed, ...unordered.filter((entry) => entry.type !== 'outcome')],
+    const rows = mergeReasoningEntries(
+      withMessages.rows,
       (entry) =>
         entry.type === 'message' && entry.message.role === 'thought'
           ? { id: entry.message.id, text: entry.message.text }
           : null,
       { working: session.status === 'working' }
     )
-  }, [inlineActivities, session.status, transcript.messages, transcript.outcomes, transcript.transcript])
+    return { rows, pending: withMessages.pending }
+  }, [
+    inlineActivities,
+    messagingEntries,
+    messagingNotices,
+    session.status,
+    transcript.messages,
+    transcript.outcomes,
+    transcript.transcript
+  ])
   // Keyed on a block's id, which is its first chunk's id and so survives the block growing.
   const [expandedReasoning, setExpandedReasoning] = useState<ReadonlySet<string>>(() => new Set())
   const toggleReasoning = useCallback((id: string) => {
@@ -1054,7 +1091,7 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
   return (
     <div
       ref={rootRef}
-      className={`agent-chat ${session.focusMode ? 'focus-mode' : ''} ${session.statusBar ? 'has-status-bar' : ''} ${pending.decisionRequest ? 'has-pending-decisions' : ''}`}
+      className={`agent-chat ${session.focusMode ? 'focus-mode' : ''} ${session.statusBar ? 'has-status-bar' : ''} ${pending.decisionRequest ? 'has-pending-decisions' : ''} ${pendingMessages.length > 0 ? 'has-pending-messages' : ''}`}
     >
       <ChatSessionControls
         rootRef={rootRef}
@@ -1111,6 +1148,21 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
                     !session.focusMode && <ActivityCard activity={item.entry.activity} key={item.entry.key} />
                   ) : item.entry.type === 'outcome' ? (
                     <TurnOutcomeCard key={item.entry.key} outcome={item.entry.outcome} />
+                  ) : item.entry.type === 'session-message' ? (
+                    <SessionMessageCard
+                      key={item.entry.key}
+                      tone={item.entry.entry.tone}
+                      label={item.entry.entry.label}
+                      text={item.entry.entry.text}
+                      status={item.entry.entry.status}
+                      at={item.entry.entry.at}
+                    />
+                  ) : item.entry.type === 'messaging-notice' ? (
+                    <SessionMessagingNoticeCard
+                      key={item.entry.key}
+                      notice={item.entry.notice}
+                      dismissNotice={messaging?.dismissNotice}
+                    />
                   ) : item.entry.message.presentation === 'progress' ? (
                     !session.focusMode && <ChatMessageCard key={item.entry.key} message={item.entry.message} />
                   ) : (
@@ -1121,10 +1173,6 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
                     />
                   )
                 )}
-                {messaging && <SessionMessagingEntries entries={messaging.entries} />}
-                {messaging && (
-                  <SessionMessagingNotices notices={messaging.notices} dismissNotice={messaging.dismissNotice} />
-                )}
                 {!session.focusMode && transcript.plan.length > 0 && <PlanCard plan={transcript.plan} />}
                 <ApprovalPanel approval={pending.approval} resolveApproval={pending.resolveApproval} />
               </div>
@@ -1132,6 +1180,7 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
           </SubagentActivitiesContext.Provider>
         </ShellLaunchesContext.Provider>
       </WorkspaceRootsContext.Provider>
+      {pendingMessages.length > 0 && <PendingSessionMessages pending={pendingMessages} />}
       <StructuredDecisionPanel
         key={pending.decisionRequest?.id ?? 'no-structured-decision'}
         decisionRequest={pending.decisionRequest}

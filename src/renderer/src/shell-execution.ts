@@ -37,7 +37,7 @@ export interface ShellOutputBlock {
  * The command line, however the adapter spelled it. Codex reports `command` as the argv it will
  * spawn in some versions and as a single string in others; both mean one command line.
  */
-function commandFrom(input: Record<string, unknown>): string | undefined {
+export function commandFrom(input: Record<string, unknown>): string | undefined {
   const command = input.command
   if (typeof command === 'string') return command || undefined
   if (Array.isArray(command)) {

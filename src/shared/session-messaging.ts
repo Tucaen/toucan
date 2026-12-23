@@ -211,6 +211,13 @@ export interface SessionMessageParty {
 
 const quoted = (title: string): string => JSON.stringify(title)
 
+function askFooter(askId: string): string {
+  return (
+    `Answer with the session-messaging CLI: reply --id ${askId} --text <answer>. ` +
+    'If this turn ends without a reply, your final message is sent back as an implicit reply.'
+  )
+}
+
 /**
  * The prompt an ask starts in its target. The header (Toucan's uniform one, see `toucanPrompt`) is
  * what the agent and the canvas recognise a message by; the footer is the whole reply protocol, so a target that never read the skill still
@@ -219,12 +226,7 @@ const quoted = (title: string): string => JSON.stringify(title)
 export function askPrompt(message: Pick<SessionMessage, 'id' | 'text'>, sender: SessionMessageParty): string {
   return toucanPrompt(
     `message ${message.id} from session ${sender.shortId} ${quoted(sender.title)}`,
-    [
-      message.text,
-      '',
-      `Answer with the session-messaging CLI: reply --id ${message.id} --text <answer>. ` +
-        'If this turn ends without a reply, your final message is sent back as an implicit reply.'
-    ].join('\n')
+    [message.text, '', askFooter(message.id)].join('\n')
   )
 }
 
@@ -245,6 +247,66 @@ export function replyPrompt(
     default:
       return toucanPrompt(`reply to your message ${reply.askId} from ${from}`, reply.text)
   }
+}
+
+/** What a session-messaging prompt says, read back from its text. */
+export interface DeliveredSessionMessage {
+  kind: 'ask' | 'reply'
+  /** The ask this is, or the ask this answers. */
+  askId: string
+  /** Absent only for a `closed` reply whose body does not name the target that left. */
+  sender?: SessionMessageParty
+  text: string
+  /** Replies only. */
+  replyKind?: SessionReplyKind
+}
+
+const PARTY = String.raw`session (\S+) (".*")`
+const ASK_HEADER = new RegExp(String.raw`^\[Toucan: message (\S+) from ${PARTY}\]$`)
+const REPLY_HEADER = new RegExp(String.raw`^\[Toucan: reply to your message (\S+) from ${PARTY}\]$`)
+const IMPLICIT_HEADER = new RegExp(
+  String.raw`^\[Toucan: implicit reply to your message (\S+) from ${PARTY}: its turn ended without a reply, so this is its final message\]$`
+)
+const CLOSED_HEADER = /^\[Toucan: no reply to your message (\S+)\]$/
+const CLOSED_PARTY = new RegExp(String.raw`Session (\S+) (".*") left the canvas before answering`)
+
+function partyFrom(shortId: string, quotedTitle: string): SessionMessageParty | undefined {
+  try {
+    const title: unknown = JSON.parse(quotedTitle)
+    return typeof title === 'string' ? { shortId, title } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The inverse of `askPrompt` and `replyPrompt`: the message a prompt delivered, or undefined for
+ * any other text. The prompt is the one record of a message that the provider keeps, so this is what
+ * lets a chat show it in its place after a reload, when the message itself is long forgotten.
+ */
+export function parseSessionMessagePrompt(prompt: string): DeliveredSessionMessage | undefined {
+  const text = prompt.trimStart()
+  const lineEnd = text.indexOf('\n')
+  if (lineEnd < 0) return undefined
+  const header = text.slice(0, lineEnd).trimEnd()
+  const body = text.slice(lineEnd + 1)
+  const closed = CLOSED_HEADER.exec(header)
+  if (closed) {
+    const [, askId = ''] = closed
+    const [, shortId = '', title = ''] = CLOSED_PARTY.exec(body) ?? []
+    const sender = partyFrom(shortId, title)
+    return { kind: 'reply', askId, ...(sender ? { sender } : {}), text: body.trim(), replyKind: 'closed' }
+  }
+  const ask = ASK_HEADER.exec(header)
+  const implicit = IMPLICIT_HEADER.exec(header)
+  const match = ask ?? implicit ?? REPLY_HEADER.exec(header)
+  if (!match) return undefined
+  const [, askId = '', shortId = '', title = ''] = match
+  const sender = partyFrom(shortId, title)
+  if (!sender) return undefined
+  if (!ask) return { kind: 'reply', askId, sender, text: body.trim(), replyKind: implicit ? 'implicit' : 'reply' }
+  const footer = body.lastIndexOf(askFooter(askId))
+  return { kind: 'ask', askId, sender, text: (footer < 0 ? body : body.slice(0, footer)).trim() }
 }
 
 /** What an implicit reply says when the turn gave no final message at all. */

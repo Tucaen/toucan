@@ -8160,6 +8160,64 @@ button.worktree-agent-unread:focus-visible {
   font-size: 11px;
 }
 
+/* One line at the foot of the transcript, beside it rather than over it: the scroll area gives up
+   exactly the collapsed height. Opened, it grows up over the transcript like the find bar does. */
+.agent-chat.has-pending-messages .chat-scroll {
+  margin-bottom: 28px;
+}
+
+.session-messages-pending {
+  z-index: var(--z-base);
+  grid-column: 1;
+  grid-row: 1;
+  align-self: end;
+  max-height: 50%;
+  overflow: auto;
+  border-top: 1px solid #3f6f7c;
+  color: #aeb7c3;
+  background: #182026;
+  font-size: 11px;
+}
+
+.session-messages-pending > summary {
+  position: sticky;
+  top: 0;
+  box-sizing: border-box;
+  height: 27px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  background: inherit;
+  cursor: pointer;
+}
+
+.session-messages-pending > summary > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.session-messages-pending > summary > small {
+  flex: none;
+}
+
+.session-messages-pending > ul {
+  margin: 0;
+  padding: 2px 16px 10px;
+  list-style: none;
+}
+
+.session-messages-pending li + li {
+  margin-top: 8px;
+}
+
+.session-messages-pending strong {
+  display: block;
+  color: #d8dee7;
+}
+
 .session-message-notice {
   display: flex;
   gap: 10px;

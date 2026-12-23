@@ -1,13 +1,17 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'vitest'
 import {
+  askPrompt,
   DEFAULT_SESSION_MESSAGING_SETTINGS,
   deliveryVerdict,
   latestTurnAnswer,
   parseSessionMessageFile,
+  parseSessionMessagePrompt,
   parseSessionMessagingSettings,
   queuedNote,
-  sessionMessagingInstruction
+  replyPrompt,
+  sessionMessagingInstruction,
+  targetClosedText
 } from '../src/shared/session-messaging'
 
 // #2: the shared vocabulary - settings, the delivery verdict, what an implicit reply reads from
@@ -106,4 +110,46 @@ test('the instruction teaches list, ask and reply, and puts records and git firs
   assert.match(text, /intent, plans and live state/)
   assert.match(text, /never wait or poll/)
   assert.match(text, /implicit reply/)
+})
+
+test('a delivered prompt reads back as the message it carries, whatever the title and text hold', () => {
+  const sender = { shortId: 'aaaaaaaa', title: 'Fix "x" [y] session' }
+  const text = 'Which port?\n\nAnd which host?'
+  assert.deepEqual(parseSessionMessagePrompt(askPrompt({ id: 'm-1', text }, sender)), {
+    kind: 'ask',
+    askId: 'm-1',
+    sender,
+    text
+  })
+  for (const replyKind of ['reply', 'implicit'] as const) {
+    assert.deepEqual(parseSessionMessagePrompt(replyPrompt({ askId: 'm-1', text, replyKind }, sender)), {
+      kind: 'reply',
+      askId: 'm-1',
+      sender,
+      text,
+      replyKind
+    })
+  }
+  const closed = targetClosedText(sender)
+  assert.deepEqual(
+    parseSessionMessagePrompt(replyPrompt({ askId: 'm-1', text: closed, replyKind: 'closed' }, sender)),
+    {
+      kind: 'reply',
+      askId: 'm-1',
+      sender,
+      text: closed,
+      replyKind: 'closed'
+    }
+  )
+})
+
+test('other prompts are not read as session messages', () => {
+  for (const other of [
+    'Which port?',
+    '[Toucan: usage limit reset]\nGo on.',
+    'See: [Toucan: message m-1 from session aaaaaaaa "A"]\nhi',
+    '[Toucan: message m-1 from session aaaaaaaa "broken\\"]\nhi'
+  ]) {
+    assert.equal(parseSessionMessagePrompt(other), undefined)
+  }
 })
