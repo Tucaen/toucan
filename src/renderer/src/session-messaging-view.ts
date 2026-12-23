@@ -147,11 +147,10 @@ function entryFor(message: SessionMessage, nodeId: string): SessionMessagingEntr
 
 /** The entry of a message this session received, read back from the prompt that delivered it. */
 export function deliveredEntry(
-  message: DeliveredSessionMessage,
-  at: string
-): Pick<SessionMessagingEntry, 'at' | 'tone' | 'label' | 'text'> {
+  message: DeliveredSessionMessage
+): Pick<SessionMessagingEntry, 'tone' | 'label' | 'text'> {
   const other = message.sender ? party(message.sender.title, message.sender.shortId) : 'the asked session'
-  return { at, text: message.text, ...presentation(message, false, other) }
+  return { text: message.text, ...presentation(message, false, other) }
 }
 
 /** Every message this session sent or received, oldest first. */

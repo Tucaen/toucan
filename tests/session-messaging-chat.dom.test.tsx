@@ -10,7 +10,7 @@ import {
   messagingNoticesFor,
   type SessionMessagingView
 } from '../src/renderer/src/session-messaging-view'
-import type { AgentEvent } from '../src/shared/agent'
+import type { AgentCreateResult, AgentEvent } from '../src/shared/agent'
 import { askPrompt, replyPrompt, type SessionMessage } from '../src/shared/session-messaging'
 
 // A chat renders the entries and refusal notices messaging hands it (#3), labelled and at their place
@@ -37,12 +37,14 @@ function Harness(props: {
   nodeId: string
   view: SessionMessagingView
   focusMode?: boolean
+  sessionId?: string
   dismiss?(key: string): void
 }): JSX.Element {
   const conversation = useAgentConversation({
     id: props.nodeId,
     provider: 'claude',
     cwd: '/project',
+    sessionId: props.sessionId,
     enabled: true,
     onSessionId: vi.fn(),
     onModel: vi.fn()
@@ -344,7 +346,8 @@ describe('the place of a message in the conversation', () => {
     await openChat(B, [question, { ...answer, replyKind: 'implicit' }], {
       live: [
         [10, user('u1', askText)],
-        [19, assistant('a1', 'Port 8080')],
+        [15, assistant('a0', 'Port 8080')],
+        [16, assistant('a1', 'Port 8080')],
         // Sent the moment the turn ended, before main had recorded the reply.
         [19, user('u2', 'Next task')]
       ]
@@ -352,10 +355,11 @@ describe('the place of a message in the conversation', () => {
     expect(transcriptOrder()).toEqual([
       'Question from Alpha [x] "y" (aaaaaaaa)',
       'Port 8080',
+      'Port 8080',
       'Implicit reply to Alpha [x] "y" (aaaaaaaa)',
       'Next task'
     ])
-    expect(screen.getAllByText('Port 8080')).toHaveLength(1)
+    expect(screen.getAllByText('Port 8080')).toHaveLength(2)
     expect(screen.getByText('sent the final message above')).toBeInTheDocument()
   })
 
@@ -385,6 +389,39 @@ describe('the place of a message in the conversation', () => {
     expect(line.querySelector('summary')).toHaveTextContent('+1 more')
     expect(line).toHaveTextContent('Which port?')
     expect(line).toHaveTextContent('Which host?')
+  })
+
+  test('a question delivered the moment a resumed chat is ready stands below its history', async () => {
+    vi.setSystemTime(START + 1_000_000)
+    let settle: (result: AgentCreateResult) => void = () => undefined
+    const { api, emit } = createMockAgentApi({
+      create: vi.fn(() => new Promise<AgentCreateResult>((resolve) => (settle = resolve)))
+    })
+    window.agentApi = api
+    render(<Harness nodeId={B} sessionId="conversation" view={viewOf({ ...question, answered: false })} />)
+    // Main publishes `ready` and starts the waiting question's turn before the replay arrives.
+    act(() => {
+      emit(B, { type: 'status', status: 'ready' })
+      emit(B, user('u2', askText))
+      emit(B, { type: 'status', status: 'working' })
+    })
+    await act(async () => settle({ ok: true, status: 'ready', replay: [user('u1', 'Old task')] }))
+    expect(transcriptOrder()).toEqual(['Old task', 'Question from Alpha [x] "y" (aaaaaaaa)'])
+    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+  })
+
+  test('the implicit reply of a failed turn stands below the failure', async () => {
+    const text = '(no final message: the turn failed: overloaded)'
+    await openChat(B, [question, { ...answer, replyKind: 'implicit', text }], {
+      live: [
+        [10, user('u1', askText)],
+        [19, { type: 'turn_failed', turnId: 't1', message: 'overloaded' }],
+        [30, user('u2', 'Next task')]
+      ]
+    })
+    const failure = document.querySelector('.turn-outcome')!
+    expect(failure.nextElementSibling).toHaveTextContent('Implicit reply to Alpha')
+    expect(failure.nextElementSibling?.nextElementSibling).toHaveTextContent('Next task')
   })
 
   test('a refusal scrolls away with the conversation too', async () => {

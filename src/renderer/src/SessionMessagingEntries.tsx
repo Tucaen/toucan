@@ -19,7 +19,7 @@ export const SessionMessageCard = memo(function SessionMessageCard(props: {
   label: string
   text: string
   status?: string
-  at: string
+  at?: string
 }): JSX.Element {
   return (
     <article
@@ -39,13 +39,13 @@ export const SessionMessageCard = memo(function SessionMessageCard(props: {
 /** A refused ask, for the human: it names what the agent tried and the limit it hit. */
 export function SessionMessagingNoticeCard(props: {
   notice: SessionMessagingNotice
-  dismissNotice?(key: string): void
+  dismissNotice(key: string): void
 }): JSX.Element {
   const { notice } = props
   return (
     <article className="session-message-notice" role="alert">
       <span>{notice.text}</span>
-      <button type="button" aria-label="Dismiss notice" onClick={() => props.dismissNotice?.(notice.key)}>
+      <button type="button" aria-label="Dismiss notice" onClick={() => props.dismissNotice(notice.key)}>
         Dismiss
       </button>
     </article>
@@ -59,7 +59,7 @@ export function SessionMessagingNoticeCard(props: {
 export function PendingSessionMessages(props: { pending: readonly PendingSessionMessage[] }): JSX.Element {
   const [first, ...more] = props.pending
   return (
-    <details className="session-messages-pending nodrag nopan nowheel">
+    <details className="session-messages-pending nodrag nopan">
       <summary>
         <span>
           {first.label} – {first.status}

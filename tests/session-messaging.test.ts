@@ -153,3 +153,24 @@ test('other prompts are not read as session messages', () => {
     assert.equal(parseSessionMessagePrompt(other), undefined)
   }
 })
+
+// Written out rather than built: transcripts keep these prompts, so a reworded builder must not
+// stop the parser from reading the ones that exist.
+test('prompts already in transcripts stay readable', () => {
+  const party = 'session aaaaaaaa "Alpha"'
+  const sender = { shortId: 'aaaaaaaa', title: 'Alpha' }
+  assert.deepEqual(
+    parseSessionMessagePrompt(
+      `[Toucan: message m-1 from ${party}]\nPort?\n\nAnswer with the session-messaging CLI: reply --id m-1 --text <answer>. If this turn ends without a reply, your final message is sent back as an implicit reply.`
+    ),
+    { kind: 'ask', askId: 'm-1', sender, text: 'Port?' }
+  )
+  assert.equal(parseSessionMessagePrompt(`[Toucan: reply to your message m-1 from ${party}]\n8080`)?.text, '8080')
+  assert.equal(
+    parseSessionMessagePrompt(
+      `[Toucan: implicit reply to your message m-1 from ${party}: its turn ended without a reply, so this is its final message]\n8080`
+    )?.replyKind,
+    'implicit'
+  )
+  assert.equal(parseSessionMessagePrompt('[Toucan: no reply to your message m-1]\ngone')?.replyKind, 'closed')
+})

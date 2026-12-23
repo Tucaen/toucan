@@ -50,11 +50,14 @@ export const messagingCliOutput = memoizePerActivity((activity): string | null =
   return command?.includes(CLI_FILE) ? (shellOutputText(activity) ?? null) : null
 })
 
+/** What a card shows; `at` is absent when nothing says when the message was sent. */
+export type SessionMessageContent = Pick<SessionMessagingEntry, 'tone' | 'label' | 'text' | 'status'> & { at?: string }
+
 export type MessagingRow =
   | {
       type: 'session-message'
       key: string
-      entry: Pick<SessionMessagingEntry, 'at' | 'tone' | 'label' | 'text' | 'status'>
+      message: SessionMessageContent
     }
   | { type: 'messaging-notice'; key: string; notice: SessionMessagingNotice }
 
@@ -73,8 +76,8 @@ export interface PlacedSessionMessages<T> {
 
 const REPEATED_ANSWER_STATUS = 'sent the final message above'
 
-function lastIndexWhere<T>(items: readonly T[], matches: (item: T) => boolean): number {
-  for (let index = items.length - 1; index >= 0; index -= 1) if (matches(items[index])) return index
+function lastIndexWhere<T>(items: readonly T[], matches: (item: T, index: number) => boolean): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) if (matches(items[index], index)) return index
   return -1
 }
 
@@ -90,19 +93,26 @@ export function placeSessionMessages<T extends { key: string }>(
   const promptOf = (kind: 'ask' | 'reply', askId: string): number =>
     lastIndexWhere(facts, ({ delivered }) => delivered?.kind === kind && delivered.askId === askId)
 
+  const turnEnd = (start: number): number => {
+    const next = facts.findIndex(({ prompt }, index) => index > start && prompt === true)
+    return next < 0 ? rows.length : next
+  }
+
   const afterEverythingSeenBy = (at: string): number | undefined => {
     const time = Date.parse(at)
     const last = lastIndexWhere(facts, ({ seenAt }) => seenAt !== undefined && seenAt <= time)
-    return last < 0 ? undefined : last + 1
+    if (last < 0) return undefined
+    // A turn outcome carries no time; it belongs to what it ended, so the message follows it.
+    let position = last + 1
+    while (position < rows.length && facts[position].seenAt === undefined) position += 1
+    return position
   }
 
   const besideItsCounterpart = (entry: SessionMessagingEntry): number | undefined => {
     if (!entry.sent) return undefined
     const counterpart = promptOf(entry.kind === 'ask' ? 'reply' : 'ask', entry.askId)
     if (counterpart < 0) return undefined
-    if (entry.kind === 'ask') return counterpart
-    const nextTurn = facts.findIndex(({ prompt }, index) => index > counterpart && prompt === true)
-    return nextTurn < 0 ? rows.length : nextTurn
+    return entry.kind === 'ask' ? counterpart : turnEnd(counterpart)
   }
 
   /** The final message an implicit reply was made from, which the transcript already shows. */
@@ -110,7 +120,11 @@ export function placeSessionMessages<T extends { key: string }>(
     if (!entry.sent || entry.tone !== 'implicit') return -1
     const question = promptOf('ask', entry.askId)
     if (question < 0) return -1
-    return facts.findIndex(({ answer }, index) => index > question && answer?.trim() === entry.text)
+    const end = turnEnd(question)
+    return lastIndexWhere(
+      facts,
+      ({ answer }, index) => index > question && index < end && answer?.trim() === entry.text
+    )
   }
 
   const positionOf = (entry: SessionMessagingEntry): number | undefined => {
@@ -134,7 +148,7 @@ export function placeSessionMessages<T extends { key: string }>(
     if (prompt >= 0) received.set(prompt, entry)
     if (position !== undefined) {
       const shown = repeated >= 0 ? { ...entry, text: '', status: entry.status ?? REPEATED_ANSWER_STATUS } : entry
-      insert(position, entry.at, { type: 'session-message', key: `session-message:${entry.key}`, entry: shown })
+      insert(position, entry.at, { type: 'session-message', key: `session-message:${entry.key}`, message: shown })
     }
     if (entry.open) {
       const shown = prompt >= 0 || position !== undefined
@@ -156,9 +170,9 @@ export function placeSessionMessages<T extends { key: string }>(
     const { delivered, seenAt } = facts[index]
     if (!delivered) return [...insertedAt(index), row]
     const live = received.get(index)
-    const at = live?.at ?? (seenAt === undefined ? '' : new Date(seenAt).toISOString())
-    const entry = { ...deliveredEntry(delivered, at), status: live?.status }
-    return [...insertedAt(index), { type: 'session-message', key: row.key, entry }]
+    const at = live?.at ?? (seenAt === undefined ? undefined : new Date(seenAt).toISOString())
+    const message = { ...deliveredEntry(delivered), at, status: live?.status }
+    return [...insertedAt(index), { type: 'session-message', key: row.key, message }]
   })
   return { rows: [...placed, ...insertedAt(rows.length)], pending }
 }

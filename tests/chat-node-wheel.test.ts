@@ -10,7 +10,7 @@ import { test } from 'vitest'
 // pending-decision strip and the structured decision card are all scrollable and all awkward to
 // render in isolation, so the rule is held over the files rather than one surface at a time. The
 // find bar joins them because it has nothing to scroll, and so nothing to claim the gesture for.
-const CHAT_SURFACES = ['ChatNode.tsx', 'StructuredDecisionPanel.tsx', 'FindBar.tsx']
+const CHAT_SURFACES = ['ChatNode.tsx', 'StructuredDecisionPanel.tsx', 'FindBar.tsx', 'SessionMessagingEntries.tsx']
 
 for (const file of CHAT_SURFACES) {
   test(`no surface in ${file} opts itself out of the canvas wheel`, () => {

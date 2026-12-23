@@ -186,7 +186,6 @@ const TERMINAL_PLACEHOLDER = 'Terminal output is available.'
  * adapters stream through, then Codex's aggregated `formatted_output`, then ACP content - which
  * for an older or replay-fed adapter is the whole output wrapped in a code fence, and for the
  * background follow-up tools is the only source there is.
- * @internal exported for tests
  */
 export function shellOutputText(activity: AgentActivity): string | undefined {
   if (activity.terminalOutput) return activity.terminalOutput

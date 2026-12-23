@@ -322,7 +322,16 @@ export function useAgentConversation(options: AgentConversationOptions): AgentCo
       if (event.type === 'efforts') onEffort.current?.(event.efforts?.currentEffortId)
       fold(event)
     }
-    const removeListener = window.agentApi.onEvent(options.id, handleEvent)
+    // A resumed session goes live before its history arrives: main publishes `ready`, and a message
+    // waiting for that (a sibling session's question) starts a turn at once, while the replay only
+    // travels with the create result. From the first live prompt on, events wait for that result, or
+    // the newest turn would stand above the whole history.
+    let heldUntilReplay: AgentEvent[] | null = options.sessionId || options.forkFromSessionId ? [] : null
+    const removeListener = window.agentApi.onEvent(options.id, (event) => {
+      const startsTurn = event.type === 'message' && event.role === 'user'
+      if (heldUntilReplay && (startsTurn || heldUntilReplay.length > 0)) heldUntilReplay.push(event)
+      else handleEvent(event)
+    })
     void window.agentApi
       .create({
         id: options.id,
@@ -358,6 +367,9 @@ export function useAgentConversation(options: AgentConversationOptions): AgentCo
         // Same batch as the replay above, so no render sees the session open without its turns.
         setOpened(result.status === 'ready')
         setChat((current) => applyAgentCreateResult(current, result))
+        const held = heldUntilReplay ?? []
+        heldUntilReplay = null
+        for (const event of held) handleEvent(event)
       })
     return () => {
       active = false

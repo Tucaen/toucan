@@ -1151,18 +1151,20 @@ export function ChatView(groups: ChatViewProps): JSX.Element {
                   ) : item.entry.type === 'session-message' ? (
                     <SessionMessageCard
                       key={item.entry.key}
-                      tone={item.entry.entry.tone}
-                      label={item.entry.entry.label}
-                      text={item.entry.entry.text}
-                      status={item.entry.entry.status}
-                      at={item.entry.entry.at}
+                      tone={item.entry.message.tone}
+                      label={item.entry.message.label}
+                      text={item.entry.message.text}
+                      status={item.entry.message.status}
+                      at={item.entry.message.at}
                     />
                   ) : item.entry.type === 'messaging-notice' ? (
-                    <SessionMessagingNoticeCard
-                      key={item.entry.key}
-                      notice={item.entry.notice}
-                      dismissNotice={messaging?.dismissNotice}
-                    />
+                    messaging && (
+                      <SessionMessagingNoticeCard
+                        key={item.entry.key}
+                        notice={item.entry.notice}
+                        dismissNotice={messaging.dismissNotice}
+                      />
+                    )
                   ) : item.entry.message.presentation === 'progress' ? (
                     !session.focusMode && <ChatMessageCard key={item.entry.key} message={item.entry.message} />
                   ) : (
