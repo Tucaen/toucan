@@ -13,6 +13,7 @@ import {
   type RemoteChatServerMessage,
   type RemoteQueuedPrompt
 } from '../../src/shared/remote-chat'
+import { hoistSlashCommand } from '../../src/shared/slash-command-completion'
 import { openActivity, openMessage, type RemoteTranscriptPage } from '../../src/shared/remote-transcript-page'
 import { pendingRequestFrom, type PendingRequest } from './chat-view'
 
@@ -127,6 +128,8 @@ export interface ChatConnectionState {
   historyRequest: ChatHistoryRequestState
   phase: ChatConnectionPhase
   draft: string
+  /** The command taken from the composer's list for this draft; the only one a send moves to the front. */
+  acceptedCommand: string | null
   send: ChatSendState
   answer: ChatAnswerState
   model: ChatModelState
@@ -150,6 +153,7 @@ export function initialChatConnectionState(): ChatConnectionState {
     historyRequest: { status: 'idle' },
     phase: 'connecting',
     draft: '',
+    acceptedCommand: null,
     send: { status: 'idle' },
     answer: { status: 'idle' },
     model: { status: 'idle' },
@@ -715,6 +719,11 @@ export function draftChanged(state: ChatConnectionState, draft: string): ChatCon
   return { ...state, draft, send, queueFailure: null }
 }
 
+/** A command picked from the composer's list, and the draft with it inserted. */
+export function commandAccepted(state: ChatConnectionState, draft: string, command: string): ChatConnectionState {
+  return { ...draftChanged(state, draft), acceptedCommand: command }
+}
+
 /**
  * Why the composer will not send right now, or null when it will. A working turn is *not* a reason:
  * a message sent then is queued on the host and delivered when the turn ends, as on the desktop,
@@ -767,7 +776,9 @@ export function canSendDraft(state: ChatConnectionState): boolean {
  */
 export function plannedSend(state: ChatConnectionState, requestId: string): PendingSend | null {
   if (!canSendDraft(state)) return null
-  return { status: 'sending', requestId, text: state.draft }
+  // A picked command only runs if it opens the prompt - the desktop's own rule, applied as it sends.
+  const text = hoistSlashCommand(state.draft, state.transcript?.commands ?? [], state.acceptedCommand)
+  return { status: 'sending', requestId, text }
 }
 
 export type PendingSend = Extract<ChatSendState, { status: 'sending' }>
@@ -778,7 +789,7 @@ export type PendingSend = Extract<ChatSendState, { status: 'sending' }>
  * `applyServerFrame`/`connectionLost`/`sendFailed` if the host refused it or never answered.
  */
 export function withSend(state: ChatConnectionState, send: PendingSend): ChatConnectionState {
-  return { ...state, draft: '', send }
+  return { ...state, draft: '', acceptedCommand: null, send }
 }
 
 /**

@@ -12,7 +12,7 @@ import {
 } from 'react'
 import type { AgentCommand } from '../../shared/agent'
 import type { WorkspaceFileEntry, WorkspaceFileIndex } from '../../shared/workspace-files'
-import type { CompletionToken } from './completion-token'
+import type { CompletionToken } from '../../shared/completion-token'
 import { composerTextareaSize } from './composer-autosize'
 import { composerKeyAction, type ComposerSendKey } from './composer-keys'
 import {
@@ -42,7 +42,7 @@ import {
   hoistSlashCommand,
   moveSlashSelection,
   slashCompletionView
-} from './slash-command-completion'
+} from '../../shared/slash-command-completion'
 
 /**
  * The prompt editor: text in, accepted prompt out. One hook owns the draft, the caret, the

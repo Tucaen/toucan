@@ -11,6 +11,7 @@ import {
   activityBodyFailed,
   answerFailed,
   applyServerFrame,
+  commandAccepted,
   chatGone,
   connectionLost,
   draftChanged,
@@ -55,6 +56,8 @@ import { fetchWorkspace, rememberDraft, storedDraft } from './remote-client'
  */
 export interface ChatConnection extends ChatConnectionState {
   onDraftChange(draft: string): void
+  /** Puts a command picked from the composer's list into the draft. */
+  onAcceptCommand(draft: string, command: string): void
   /** Sends the current draft, if the state allows it. Ignored otherwise, so a stale tap is inert. */
   onSend(): void
   /**
@@ -193,6 +196,10 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
     setState((current) => draftChanged(current, draft))
   }, [])
 
+  const onAcceptCommand = useCallback((draft: string, command: string) => {
+    setState((current) => commandAccepted(current, draft, command))
+  }, [])
+
   const onSend = useCallback(() => {
     // `plannedSend` is the gate: null means the composer had nothing to offer or the session was
     // not a send target, and nothing must reach the socket in that case.
@@ -321,6 +328,7 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
     onQueueEdit,
     onQueueWithdraw,
     onDraftChange,
+    onAcceptCommand,
     onSend,
     onApprove,
     onAnswerDecision,

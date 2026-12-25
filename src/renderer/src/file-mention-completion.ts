@@ -1,5 +1,5 @@
 import type { WorkspaceFileEntry, WorkspaceFileIndex } from '../../shared/workspace-files'
-import { tokenOpeningWord, type CompletionToken } from './completion-token'
+import { tokenOpeningWord, type CompletionToken } from '../../shared/completion-token'
 import { shortenFilePath } from './file-operation'
 
 export type FileMentionQuery = CompletionToken

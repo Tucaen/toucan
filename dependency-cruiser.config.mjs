@@ -12,7 +12,6 @@ const mobile = '(^|/)mobile/'
 const pureRendererFeatureNames = [
   'agent-prompt-delivery',
   'chat-scroll-follow',
-  'completion-token',
   'composer-autosize',
   'composer-keys',
   'conversation-reporting',
@@ -39,7 +38,6 @@ const pureRendererFeatureNames = [
   'search-navigation',
   'session-launch-mode',
   'shell-execution',
-  'slash-command-completion',
   'terminal-liveness',
   'ticket-activity',
   'ticket-board',

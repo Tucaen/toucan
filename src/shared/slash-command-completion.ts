@@ -1,4 +1,4 @@
-import type { AgentCommand } from '../../shared/agent'
+import type { AgentCommand } from './agent'
 import { tokenOpeningWord, type CompletionToken } from './completion-token'
 
 export type SlashCompletionQuery = CompletionToken

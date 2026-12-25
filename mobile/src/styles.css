@@ -988,6 +988,58 @@ body {
   backdrop-filter: blur(8px);
 }
 
+/*
+ * The slash-command list, in the composer's flow so it sits directly above the field. Bounded well
+ * under the height an open keyboard leaves (`vh` does not shrink for it), and scrolls past that.
+ */
+.slash-commands {
+  display: flex;
+  flex-direction: column;
+  max-height: min(30vh, 14rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #101520;
+}
+
+.slash-commands button {
+  flex: none;
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+
+.slash-commands button:last-child {
+  border-bottom: 0;
+}
+
+.slash-commands strong {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.slash-commands em,
+.slash-commands small {
+  opacity: 0.65;
+  font-weight: 400;
+}
+
+.slash-commands small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .composer-row {
   display: flex;
   align-items: flex-end;

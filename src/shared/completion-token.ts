@@ -21,7 +21,7 @@ export interface CompletionToken {
 
 export function tokenOpeningWord(draft: string, caret: number, sigil: string): CompletionToken | null {
   let start = caret
-  while (start > 0 && !/\s/.test(draft[start - 1])) start -= 1
+  while (start > 0 && !/\s/.test(draft.charAt(start - 1))) start -= 1
   if (draft[start] !== sigil) return null
   return { query: draft.slice(start + 1, caret), start }
 }

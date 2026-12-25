@@ -11,7 +11,7 @@ import {
   moveSlashSelection,
   slashCompletionQuery,
   slashCompletionView
-} from '../src/renderer/src/slash-command-completion'
+} from '../src/shared/slash-command-completion'
 import type { AgentCommand } from '../src/shared/agent'
 
 const commands: AgentCommand[] = [

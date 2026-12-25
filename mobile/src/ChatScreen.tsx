@@ -64,6 +64,7 @@ import ChatMarkdown from './ChatMarkdown'
 import type { SavedHost } from './hosts'
 import MobileVoiceInput from './MobileVoiceInput'
 import ProviderSignIn from './ProviderSignIn'
+import { useSlashCompletion } from './SlashCommandCompletion'
 import { orchestratorTicketWorktrees, questionTabLabel, selectedQuestion, visibleQuestions } from './open-questions'
 import {
   WORKSPACE_POLL_MS,
@@ -1081,7 +1082,8 @@ function QueuedMessages({ connection }: { connection: ChatConnection }): JSX.Ele
 }
 
 /**
- * Multiline text, a microphone and a send button; no slash commands, no mentions, no drafts sync.
+ * Multiline text, a microphone and a send button, with the desktop's slash-command list above them;
+ * no mentions, no drafts sync.
  * While a turn is working the button says Queue: the host holds the message and delivers it when
  * the turn ends, never steering it into a turn in flight. A refused or unconfirmed send puts the
  * text straight back and reports the reason.
@@ -1095,6 +1097,11 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
   const failure = connection.send.status === 'failed' ? connection.send.message : null
   const [voice, setVoice] = useState<MobileVoiceStatus | null>(null)
   const voiceLine = voice ? voiceStatusLine(voice) : null
+  const completion = useSlashCompletion(
+    connection.draft,
+    connection.transcript?.commands ?? [],
+    connection.onAcceptCommand
+  )
 
   return (
     <form
@@ -1109,6 +1116,7 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
           {failure}
         </p>
       )}
+      {completion.list}
       <div className="composer-row">
         <MobileVoiceInput
           host={host}
@@ -1116,12 +1124,16 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
           onStatus={setVoice}
         />
         <textarea
+          {...completion.textarea}
           className="composer-input"
           value={connection.draft}
           rows={1}
           // The phone keyboard's Enter inserts a newline: on a touch composer the button is the
           // only send, so a stray return can never fire a prompt.
-          onChange={(event) => connection.onDraftChange(event.target.value)}
+          onChange={(event) => {
+            completion.textarea.onChange?.(event)
+            connection.onDraftChange(event.target.value)
+          }}
           placeholder={blocked ?? 'Message…'}
           aria-label="Message"
         />
