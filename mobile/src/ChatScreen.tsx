@@ -238,9 +238,12 @@ export default function ChatScreen({
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
+  // The checkpoint card makes the sticky header taller, which would push the newest message under
+  // the composer, so its coming and going follows the tail like a new message does.
+  const atCheckpoint = summary?.spawnCheckpoint !== undefined
   useEffect(() => {
     if (following.current) endRef.current?.scrollIntoView()
-  }, [items])
+  }, [items, atCheckpoint])
 
   // Older entries land *above* what the reader is looking at, so keep that still: remember where the
   // first item sits, and when a page has been put in front of it, scroll by however far it moved.
@@ -328,6 +331,15 @@ export default function ChatScreen({
         >
           <X aria-hidden="true" />
         </button>
+        {/* Inside the sticky header: in the flow below it, a long chat left the button screens away. */}
+        {summary?.spawnCheckpoint && (
+          <SpawnCheckpoint
+            host={host}
+            chatId={chatId}
+            checkpoint={summary.spawnCheckpoint}
+            onUnauthorized={onUnauthorized}
+          />
+        )}
       </header>
 
       {closing && (
@@ -339,14 +351,6 @@ export default function ChatScreen({
         />
       )}
 
-      {summary?.spawnCheckpoint && (
-        <SpawnCheckpoint
-          host={host}
-          chatId={chatId}
-          checkpoint={summary.spawnCheckpoint}
-          onUnauthorized={onUnauthorized}
-        />
-      )}
       <ModelBar connection={connection} />
       <ProviderSignIn
         host={host}

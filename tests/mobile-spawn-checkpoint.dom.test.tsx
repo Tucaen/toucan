@@ -70,6 +70,11 @@ describe('Continue (+20) on the phone', () => {
     expect(screen.getByRole('button', { name: 'Continue (+20)' })).toBeEnabled()
   })
 
+  test('sits in the sticky header, so it stays in reach at any scroll position', () => {
+    open(AT_BUDGET)
+    expect(screen.getByRole('button', { name: 'Continue (+20)' }).closest('.chat-head')).not.toBeNull()
+  })
+
   test('is absent when the orchestration is not at its budget', () => {
     open(ORCHESTRATOR)
     expect(screen.queryByRole('button', { name: 'Continue (+20)' })).not.toBeInTheDocument()
@@ -101,10 +106,13 @@ describe('Continue (+20) on the phone', () => {
         )
       )
       open(AT_BUDGET)
+      const follow = vi.spyOn(Element.prototype, 'scrollIntoView')
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_100)
       })
       expect(screen.queryByRole('button', { name: 'Continue (+20)' })).not.toBeInTheDocument()
+      // The header got shorter, so a reader at the tail is kept there.
+      expect(follow).toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }

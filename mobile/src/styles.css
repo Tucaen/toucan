@@ -441,6 +441,7 @@ body {
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin: 0 -16px;
@@ -1977,19 +1978,34 @@ body {
   font-size: 11px;
 }
 
+/* A row of its own in the sticky header, kept to one line of height where the screen allows. */
 .chat-checkpoint {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
 }
 
 .chat-checkpoint p {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  font-size: 13px;
+}
+
+.chat-checkpoint p[role='alert'] {
+  flex-basis: 100%;
 }
 
 .chat-checkpoint-continue {
-  align-self: flex-start;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--attention);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 14px;
 }
 
 /* An orchestrator's open questions: a link in the sticky header, opening a view of their own. */
