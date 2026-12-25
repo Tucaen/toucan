@@ -168,8 +168,8 @@ export function initialChatConnectionState(): ChatConnectionState {
  * typed text survive the one failure that unmounts the whole screen: a revoked token sends the
  * phone back to pairing, and re-pairing must not cost the reader their message.
  */
-export function restoredChatConnectionState(draft: string): ChatConnectionState {
-  return { ...initialChatConnectionState(), draft }
+export function restoredChatConnectionState(draft: string, acceptedCommand: string | null = null): ChatConnectionState {
+  return { ...initialChatConnectionState(), draft, acceptedCommand }
 }
 
 /**

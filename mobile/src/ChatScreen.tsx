@@ -1100,6 +1100,7 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
   const completion = useSlashCompletion(
     connection.draft,
     connection.transcript?.commands ?? [],
+    connection.onDraftChange,
     connection.onAcceptCommand
   )
 
@@ -1130,10 +1131,6 @@ function Composer({ connection, host }: { connection: ChatConnection; host: Save
           rows={1}
           // The phone keyboard's Enter inserts a newline: on a touch composer the button is the
           // only send, so a stray return can never fire a prompt.
-          onChange={(event) => {
-            completion.textarea.onChange?.(event)
-            connection.onDraftChange(event.target.value)
-          }}
           placeholder={blocked ?? 'Message…'}
           aria-label="Message"
         />

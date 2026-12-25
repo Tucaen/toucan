@@ -57,7 +57,8 @@ const CODEX: AgentCommand[] = [
 ]
 
 function open(commands: AgentCommand[]): StubSocket {
-  render(
+  StubSocket.instances = []
+  const view = render(
     <ChatScreen
       host={HOST}
       chatId="chat-1"
@@ -82,8 +83,11 @@ function open(commands: AgentCommand[]): StubSocket {
   })
   // A started or resumed session advertises its commands after the join.
   deliver(socket, { type: 'event', event: { type: 'commands', commands } })
+  leave = () => view.unmount()
   return socket
 }
+
+let leave: () => void = () => {}
 
 function deliver(socket: StubSocket, message: RemoteChatServerMessage): void {
   act(() => socket.onmessage?.({ data: JSON.stringify(message) }))
@@ -154,6 +158,28 @@ describe('phone slash-command completion', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(socket.prompts()).toEqual(['/code-review main\ndone, now'])
+  })
+
+  test('tapping a command already typed in full leaves the caret where the reader puts it', () => {
+    open(CLAUDE)
+    type('/compact')
+    fireEvent.click(screen.getByRole('option'))
+
+    type('/compact now')
+
+    expect(composer().selectionStart).toBe('/compact now'.length)
+  })
+
+  test('a picked command still leads the prompt after leaving the chat and coming back', () => {
+    open(CLAUDE)
+    type('done, now /code')
+    fireEvent.click(screen.getByRole('option'))
+    leave()
+
+    const socket = open(CLAUDE)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(socket.prompts()).toEqual(['/code-review\ndone, now'])
   })
 
   test('the list closes once it no longer applies', () => {

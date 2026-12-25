@@ -142,8 +142,25 @@ export function storedDraft(hostId: string, chatId: string): string {
   }
 }
 
-export function rememberDraft(hostId: string, chatId: string, draft: string): void {
+/**
+ * The command picked from the list for that draft, retained with it: without it a reopened chat
+ * would send a mid-sentence command as prose.
+ */
+const DRAFT_COMMAND_KEY_PREFIX = 'toucan.draft-command.'
+
+export function storedDraftCommand(hostId: string, chatId: string): string | null {
   try {
+    return window.localStorage.getItem(`${DRAFT_COMMAND_KEY_PREFIX}${hostId}.${chatId}`)
+  } catch {
+    return null
+  }
+}
+
+export function rememberDraft(hostId: string, chatId: string, draft: string, command: string | null): void {
+  try {
+    const commandKey = `${DRAFT_COMMAND_KEY_PREFIX}${hostId}.${chatId}`
+    if (draft.length === 0 || command === null) window.localStorage.removeItem(commandKey)
+    else window.localStorage.setItem(commandKey, command)
     if (draft.length === 0) window.localStorage.removeItem(draftKey(hostId, chatId))
     else window.localStorage.setItem(draftKey(hostId, chatId), draft)
   } catch {

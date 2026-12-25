@@ -16,6 +16,7 @@ import {
 export function useSlashCompletion(
   draft: string,
   commands: AgentCommand[],
+  onDraftChange: (draft: string) => void,
   onAccept: (draft: string, command: string) => void
 ): {
   /** Spread onto the textarea the list completes. */
@@ -50,7 +51,9 @@ export function useSlashCompletion(
   const accept = (command: AgentCommand): void => {
     if (!view.token) return
     const next = acceptSlashCommand(draft, caret, view.token, command)
-    pendingCaret.current = next.caret
+    // An unchanged draft (the name was typed in full) renders nothing new, so a caret parked for
+    // it would jump the next edit; the caret is already where it belongs.
+    pendingCaret.current = next.draft === draft ? null : next.caret
     setState((current) => acceptedSlashCompletion(current, command))
     onAccept(next.draft, command.name)
   }
@@ -60,7 +63,10 @@ export function useSlashCompletion(
   return {
     textarea: {
       ref: inputRef,
-      onChange: (event) => track(event.target),
+      onChange: (event) => {
+        track(event.target)
+        onDraftChange(event.target.value)
+      },
       onSelect: (event) => track(event.currentTarget),
       onFocus: (event) => {
         track(event.currentTarget)

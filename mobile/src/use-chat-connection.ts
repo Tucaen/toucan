@@ -36,7 +36,7 @@ import {
 } from './chat-connection'
 import { hostSocketUrl, type SavedHost } from './hosts'
 import { newLocalId } from './local-id'
-import { fetchWorkspace, rememberDraft, storedDraft } from './remote-client'
+import { fetchWorkspace, rememberDraft, storedDraft, storedDraftCommand } from './remote-client'
 
 /**
  * Owns the WebSocket for one chat on one host; every decision about what frames and drops *mean*
@@ -94,7 +94,7 @@ export interface ChatConnection extends ChatConnectionState {
 
 export function useChatConnection(host: SavedHost, chatId: string, onUnauthorized: () => void): ChatConnection {
   const [state, setState] = useState<ChatConnectionState>(() =>
-    restoredChatConnectionState(storedDraft(host.id, chatId))
+    restoredChatConnectionState(storedDraft(host.id, chatId), storedDraftCommand(host.id, chatId))
   )
   const unauthorized = useRef(onUnauthorized)
   unauthorized.current = onUnauthorized
@@ -109,7 +109,7 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
   const reportedRead = useRef<string | null>(null)
 
   useEffect(() => {
-    setState(restoredChatConnectionState(storedDraft(host.id, chatId)))
+    setState(restoredChatConnectionState(storedDraft(host.id, chatId), storedDraftCommand(host.id, chatId)))
     reportedRead.current = null
     let disposed = false
     let socket: WebSocket | null = null
@@ -189,8 +189,8 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
   // Retention mirrors the state rather than the keystrokes, so every path that changes the draft -
   // typing, a cleared send, a recovered refusal - is covered by one write.
   useEffect(() => {
-    rememberDraft(host.id, chatId, state.draft)
-  }, [host.id, chatId, state.draft])
+    rememberDraft(host.id, chatId, state.draft, state.acceptedCommand)
+  }, [host.id, chatId, state.draft, state.acceptedCommand])
 
   const onDraftChange = useCallback((draft: string) => {
     setState((current) => draftChanged(current, draft))
