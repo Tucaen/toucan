@@ -2008,6 +2008,10 @@ body {
   font-size: 14px;
 }
 
+.chat-checkpoint-continue:disabled {
+  opacity: 0.5;
+}
+
 /* An orchestrator's open questions: a link in the sticky header, opening a view of their own. */
 .chat-questions-link {
   justify-self: start;
