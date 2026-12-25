@@ -4,7 +4,13 @@ import App from '../src/renderer/src/App'
 import type { WorkspaceState, WorkspaceTerminalNode } from '../src/shared/workspace'
 import type { WorkspaceWorktree } from '../src/shared/worktree'
 import { createMockAgentApi } from './dom/agent-api-mock'
-import { DEFAULT_PROJECT, installWindowApis, savedWorkspace, type AppHarness } from './dom/app-harness'
+import {
+  DEFAULT_PROJECT,
+  installWindowApis,
+  savedWorkspace,
+  waitForWorkspace,
+  type AppHarness
+} from './dom/app-harness'
 import { installMeasuredLayout } from './dom/measured-layout'
 
 // Real terminal and file nodes mount here; jsdom has neither xterm's canvas nor a file bridge.
@@ -118,7 +124,7 @@ async function mount(state: WorkspaceState, agent = createMockAgentApi()): Promi
   // A measured layout, so React Flow initializes its nodes and actually draws edges in jsdom.
   teardownLayout = installMeasuredLayout({ width: 1920, height: 1000 })
   render(<App />)
-  await screen.findByText('Add project')
+  await waitForWorkspace()
   return { harness, terminalCreate, terminalWrite, removeScrollback, replaceEdges, remove }
 }
 

@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react'
-import { vi } from 'vitest'
+import { render, waitFor } from '@testing-library/react'
+import { expect, vi } from 'vitest'
 import App from '../../src/renderer/src/App'
 import type { WorkspaceState } from '../../src/shared/workspace'
 import { createMockAppUpdateApi } from './app-update-api-mock'
@@ -8,7 +8,7 @@ import { createMockRemoteApi } from './remote-api-mock'
 /**
  * Mounting the whole `App` is how the panel and sidebar tests reach their subject, and each of them
  * used to carry its own copy of the ~40 lines that make that possible: a saved workspace, a
- * `window` full of preload bridges, a ResizeObserver, and a render that waits for the sidebar. The
+ * `window` full of preload bridges, a ResizeObserver, and a render that waits for the workspace. The
  * copies drifted - a new member on a bridge is a crash in every screen test, and the fix landed in
  * whichever copy the author was in. `tests/dom/setup.ts` and `tests/dom/xterm-mock.ts` already
  * solved that for one API and for xterm; this is the rest of it (#238).
@@ -153,10 +153,19 @@ export function installWindowApis(options: AppHarnessOptions = {}): AppHarness {
   return { state, saved }
 }
 
-/** Installs the bridges, mounts `App`, and waits for the sidebar to have rendered. */
+/**
+ * Waits until the saved workspace is on screen. The sidebar's own buttons are no sign of that: they
+ * render before the load settles, and until a project is restored the app ignores a right-click on
+ * the canvas - a test that got there first lost its menu for good, on a slow CI runner only.
+ */
+export async function waitForWorkspace(): Promise<void> {
+  await waitFor(() => expect(document.querySelector('.app-header .target-chip')).not.toBeNull())
+}
+
+/** Installs the bridges, mounts `App`, and waits for the saved workspace, which must hold a project. */
 export async function renderApp(options: AppHarnessOptions = {}): Promise<AppHarness> {
   const harness = installWindowApis(options)
   render(<App />)
-  await screen.findByText('Add project')
+  await waitForWorkspace()
   return harness
 }
