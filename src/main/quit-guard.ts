@@ -3,7 +3,8 @@ import type { BackgroundWork } from './acp-session-manager'
 /**
  * Closing Toucan, or restarting it into an update, kills every agent session it hosts - and with
  * them whatever a session still had running in the background (a dev server, a watcher, a
- * sub-agent) and any turn in flight, and loses the messages a phone has queued. None is visible from the window the user just closed, so
+ * sub-agent) and any turn in flight, and loses the messages a phone has queued. None is visible from the
+ * window the user just closed, so
  * the decision to warn is made here, once, for both exits.
  *
  * `describeQuitRisk` is the pure half (what is at stake, how it reads); `createQuitGuard` owns the
