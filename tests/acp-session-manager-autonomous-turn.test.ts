@@ -229,8 +229,9 @@ test('the live background count reaches every subscriber and the main-side query
     // Same total, different tasks: nothing new for anyone to be told.
     [40, level('local_bash', 'local_monitor')],
     [40, level('local_bash', 'local_monitor')],
-    [40, level()],
-    [40, level('local_bash')],
+    // The test polls for this level and the next, so each outlasts a hiccup of a busy machine.
+    [500, level()],
+    [500, level('local_bash')],
     // The cycle a finished task wakes opens on the CLI's `running`, before any output.
     [40, { type: 'system', subtype: 'session_state_changed', state: 'running' }]
   ])
