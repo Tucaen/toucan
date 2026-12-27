@@ -983,7 +983,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
    * Hands the oldest waiting message to the session once it is idle. One per turn: delivering
    * starts a turn, whose own end comes back here. A refusal puts the message back at the head with
    * the reason, which the phone shows - it is never dropped - and stops, so a session that cannot
-   * take messages is not retried in a loop; the next `ready` or the phone editing it tries again.
+   * take messages is not retried in a loop; the next `ready` or change to the queue tries again.
    */
   const drainQueue = (chatId: string): void => {
     const sessions = options.sessions
@@ -1109,7 +1109,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       return
     }
 
-    // Changing what waits in the outbox drives no session, so it needs no `sessions`; the new list
+    // Changing what waits in the outbox needs no `sessions`, so a read-only host takes it too; the new list
     // reaches every watcher as a `queue` frame and this verdict only says whether the edit landed.
     if (message.type === 'queue_edit' || message.type === 'queue_withdraw') {
       const reply = (ok: boolean, text?: string): void =>

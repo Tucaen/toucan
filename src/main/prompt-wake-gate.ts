@@ -14,6 +14,12 @@ export interface PromptWakeGate<T = string> {
 
 export interface PromptWakeGateOptions<T = string> {
   deliver(payload: T): Promise<AgentPromptResult>
+  /**
+   * Whether a turn holds the session. The gate moves on a few microtasks after its own delivery's
+   * turn ends, and another prompt can have started one by then: the head stays parked for the flush
+   * that turn's end brings, instead of being handed over only to be refused as busy and lost.
+   */
+  busy?(): boolean
 }
 
 interface QueuedWake<T> {
@@ -27,7 +33,7 @@ export function createPromptWakeGate<T = string>(options: PromptWakeGateOptions<
   let delivering = false
 
   const deliverNext = (): void => {
-    if (delivering || disposed) return
+    if (delivering || disposed || options.busy?.()) return
     const item = queue.shift()
     if (!item) return
     delivering = true

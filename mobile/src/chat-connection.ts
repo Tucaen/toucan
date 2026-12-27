@@ -764,8 +764,9 @@ export function sendWillQueue(state: ChatConnectionState): boolean {
 }
 
 /**
- * What the host's queue is waiting for, to follow "waiting". Most of these end by themselves; the
- * others say what holds the messages back, so they never read as on their way when they are not.
+ * What the host's queue is waiting for, to follow "waiting": a turn that ends by itself, or
+ * something the reader has to do first. In a `ready` session only a refused message still waits,
+ * and it carries its own reason.
  */
 export function queueWaitReason(state: ChatConnectionState): string {
   if (pendingRequest(state)) return 'for your answer above'

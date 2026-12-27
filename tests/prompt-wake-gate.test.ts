@@ -65,6 +65,31 @@ test('a flush while a delivery is in flight does not double-send', async () => {
   assert.deepEqual(delivered, ['only'])
 })
 
+test('a session taken by another turn keeps the head parked until the next flush', async () => {
+  let busy = false
+  const delivered: string[] = []
+  const first = settled()
+  const gate = createPromptWakeGate({
+    deliver: (payload: string) => {
+      delivered.push(payload)
+      return payload === 'one' ? first.promise : Promise.resolve({ ok: true })
+    },
+    busy: () => busy
+  })
+
+  const results = [gate.enqueue('one'), gate.enqueue('two')]
+  gate.flush()
+  busy = true
+  first.resolve({ ok: true })
+  await results[0]
+  assert.deepEqual(delivered, ['one'])
+
+  busy = false
+  gate.flush()
+  assert.deepEqual(await results[1], { ok: true })
+  assert.deepEqual(delivered, ['one', 'two'])
+})
+
 test('a rejected deliver settles its own prompt as a failure instead of leaving it pending', async () => {
   const gate = createPromptWakeGate({
     deliver: () => Promise.reject(new Error('the adapter went away'))

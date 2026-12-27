@@ -46,7 +46,7 @@ function heldAdapter() {
     /** Prompts that reached the adapter inside a turn, however they got there. */
     violations,
     endTurn: (stopReason = 'end_turn') => settle({ result: { stopReason } }),
-    // Not -32000: that is ACP's auth-required, which rightly holds the queue until sign-in.
+    // Not -32000: that is ACP's auth-required, which ends in a sign-in rather than a `ready`.
     failTurn: () => settle({ error: { code: -32603, message: 'overloaded' } }),
     askPermission: () =>
       send({
@@ -173,7 +173,7 @@ async function desktop(provider: Provider = 'claude'): Promise<Desktop> {
   const manager = createAcpSessionManager({ appPath: directory, broker, spawnAgent: adapter.spawnAgent })
   cleanups.push(() => manager.killAll())
   const store = createRemoteAccessStore({ path: join(directory, 'remote-access.json') })
-  // Wired as `src/main/index.ts` wires it: these two lines are the seam under test.
+  // Wired as `src/main/index.ts` wires it: `chats` and `sessions.prompt` are the seam under test.
   const server = createRemoteAccessServer({
     store,
     clientRoot,
@@ -363,17 +363,26 @@ describe('a message queued from the phone, against the real session manager', ()
     assert.deepEqual(adapter.violations, [])
   })
 
-  test('takes turns with prompts Toucan parked behind the same turn, losing none', async () => {
-    const { adapter, manager, joined } = await midTurn()
+  test('takes turns with everything else waiting for the same session, losing none', async () => {
+    const { adapter, manager, broker, joined } = await midTurn()
     const parked = [manager.promptWhenIdle('chat-1', 'wake 1'), manager.promptWhenIdle('chat-1', 'wake 2')]
     await joined.say('from the phone')
-    for (const turns of [2, 3, 4]) {
+    // A sibling session's message, delivered as `session-messenger.ts` does: a microtask after
+    // `ready`, so between the end of one parked prompt's turn and the start of the next one's.
+    let sibling = true
+    broker.observe((id, event) => {
+      if (event.type !== 'status' || event.status !== 'ready') return
+      queueMicrotask(() => {
+        if (sibling && manager.startPrompt(id, 'from a sibling').ok) sibling = false
+      })
+    })
+    for (const turns of [2, 3, 4, 5]) {
       adapter.endTurn()
       await until(() => adapter.prompts.length === turns, `turn ${turns} started`)
     }
     adapter.endTurn()
     assert.deepEqual(await Promise.all(parked), [{ ok: true }, { ok: true }])
-    assert.deepEqual([...adapter.prompts].sort(), ['from the phone', 'long job', 'wake 1', 'wake 2'])
+    assert.deepEqual([...adapter.prompts].sort(), ['from a sibling', 'from the phone', 'long job', 'wake 1', 'wake 2'])
     assert.deepEqual(adapter.violations, [])
   })
 })

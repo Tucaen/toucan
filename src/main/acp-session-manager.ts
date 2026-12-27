@@ -2635,7 +2635,8 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         steeringSupport: false
       }
       running.wakeGate = createPromptWakeGate<AgentPromptContent>({
-        deliver: (content) => runPrompt(request.id, content)
+        deliver: (content) => runPrompt(request.id, content),
+        busy: () => running.busy
       })
       agents.set(request.id, running)
 

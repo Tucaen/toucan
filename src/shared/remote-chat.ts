@@ -82,7 +82,7 @@ export interface RemoteQueuedPrompt {
   text: string
   /**
    * Why the session refused it when the host last tried to deliver it. It still waits, and is tried
-   * again; absent while the first attempt is still to come.
+   * again; absent before the first attempt and after an edit.
    */
   failure?: string
 }
