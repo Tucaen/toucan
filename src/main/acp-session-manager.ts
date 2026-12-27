@@ -1452,6 +1452,12 @@ export type AgentEventOwner = WebContentsOwner<AgentEventEnvelope>
 
 export interface AcpSessionManager {
   create(request: AgentCreateRequest, owner: AgentEventOwner): Promise<AgentCreateResult>
+  /**
+   * The human's send from a desktop composer that reads idle; settles when the turn it starts ends.
+   * That reading can be a moment old - a message queued from the phone, or a sibling session's,
+   * starts its turn at the same boundary the composer's own queue drains on - so a send that finds
+   * the session taken waits its turn like `promptWhenIdle`, neither failing nor steering.
+   */
   prompt(id: string, content: AgentPromptContent): Promise<AgentPromptResult>
   /**
    * Accepts or refuses a prompt without waiting for the turn it starts. `prompt`'s promise settles
@@ -2765,7 +2771,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       }
     },
 
-    prompt: runPrompt,
+    prompt: promptWhenIdle,
 
     startPrompt(id, content): AgentPromptResult {
       const started = beginTurn(id, content)

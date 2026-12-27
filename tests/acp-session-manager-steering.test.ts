@@ -201,7 +201,7 @@ test('a follow-up the adapter answered with startedNewTurn is refused, leaving n
     assert.equal(events.filter((event) => event.type === 'status' && event.status === 'working').length, 1)
     // The turn in flight still owns the session, so a concurrent prompt is still refused rather
     // than accepted into a second one - the very thing a bogus `ok` here would have opened.
-    const concurrent = await manager.prompt('detached-node', 'second prompt')
+    const concurrent = manager.startPrompt('detached-node', 'second prompt')
     assert.equal(concurrent.ok, false)
     assert.match(concurrent.message ?? '', /busy/i)
   } finally {
