@@ -30,6 +30,7 @@ import {
   modelChangeFailure,
   modelPickerBlockedReason,
   pendingRequest,
+  queueWaitReason,
   sendBlockedReason,
   sendWillQueue,
   visibleTranscript
@@ -1025,7 +1026,7 @@ function QueuedMessages({ connection }: { connection: ChatConnection }): JSX.Ele
     <div className="composer-queue">
       {count > 0 && (
         <small>
-          {count} message{count === 1 ? '' : 's'} waiting for the agent to finish
+          {count} message{count === 1 ? '' : 's'} waiting {queueWaitReason(connection)}
         </small>
       )}
       {connection.queueFailure && (
@@ -1061,6 +1062,11 @@ function QueuedMessages({ connection }: { connection: ChatConnection }): JSX.Ele
           ) : (
             <li key={entry.id} className="queued-prompt">
               <span className="queued-prompt-text">{entry.text}</span>
+              {entry.failure && (
+                <p className="send-error" role="alert">
+                  Not sent yet: {entry.failure}
+                </p>
+              )}
               <div className="queued-prompt-actions">
                 <button type="button" onClick={() => setEditing({ id: entry.id, text: entry.text })}>
                   Edit

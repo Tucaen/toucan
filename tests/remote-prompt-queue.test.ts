@@ -40,24 +40,31 @@ test('edit and withdraw only touch a waiting entry', () => {
   assert.deepEqual(q.list('a'), [])
 })
 
-test('a refused delivery is restored at the head, ahead of later entries', () => {
+test('a refused delivery is restored at the head with its reason, which an edit clears', () => {
   const q = queue()
   q.enqueue('a', 'one')
   q.enqueue('a', 'two')
   const claimed = q.take('a')!
-  q.restore('a', claimed)
-  assert.deepEqual(
-    q.list('a').map((e) => e.text),
-    ['one', 'two']
-  )
+  q.restore('a', claimed, 'not ready')
+  assert.deepEqual(q.list('a'), [
+    { id: 'q1', text: 'one', failure: 'not ready' },
+    { id: 'q2', text: 'two' }
+  ])
+  q.edit('a', 'q1', 'one!')
+  assert.deepEqual(q.list('a')[0], { id: 'q1', text: 'one!' })
 })
 
 test('queue frames round-trip through the shared parsers and junk is rejected', () => {
   assert.deepEqual(
-    parseRemoteChatServerMessage(JSON.stringify({ type: 'queue', items: [{ id: 'q1', text: 'x' }, 3] })),
+    parseRemoteChatServerMessage(
+      JSON.stringify({ type: 'queue', items: [{ id: 'q1', text: 'x', failure: 'no' }, { id: 'q2', text: 'y' }, 3] })
+    ),
     {
       type: 'queue',
-      items: [{ id: 'q1', text: 'x' }]
+      items: [
+        { id: 'q1', text: 'x', failure: 'no' },
+        { id: 'q2', text: 'y' }
+      ]
     }
   )
   assert.deepEqual(

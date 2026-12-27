@@ -80,6 +80,11 @@ export type RemoteChatServerMessage =
 export interface RemoteQueuedPrompt {
   id: string
   text: string
+  /**
+   * Why the session refused it when the host last tried to deliver it. It still waits, and is tried
+   * again; absent while the first attempt is still to come.
+   */
+  failure?: string
 }
 
 /**
@@ -298,10 +303,11 @@ export function parseRemoteChatServerMessage(raw: unknown): RemoteChatServerMess
   }
   if (message.type === 'queue' && Array.isArray(message.items)) {
     const items = message.items.flatMap((item: unknown): RemoteQueuedPrompt[] => {
-      const entry = item as { id?: unknown; text?: unknown } | null
-      return entry && typeof entry.id === 'string' && typeof entry.text === 'string'
-        ? [{ id: entry.id, text: entry.text }]
-        : []
+      const entry = item as { id?: unknown; text?: unknown; failure?: unknown } | null
+      if (!entry || typeof entry.id !== 'string' || typeof entry.text !== 'string') return []
+      return [
+        { id: entry.id, text: entry.text, ...(typeof entry.failure === 'string' ? { failure: entry.failure } : {}) }
+      ]
     })
     return { type: 'queue', items }
   }

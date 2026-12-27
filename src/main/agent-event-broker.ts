@@ -52,6 +52,10 @@ export interface AgentEventBroker {
    * Hears every session's live events, after the snapshot has folded them - not replay, exactly
    * like a subscriber. For main-side watchers that follow sessions across relaunches (the
    * orchestrator wake, #35): a per-session subscription is retired with its channel, this is not.
+   *
+   * It runs inside the publish, so inside whatever the publisher is still in the middle of: the
+   * session manager publishes `ready` before it lets go of the turn. An observer that wants to
+   * prompt a session on `ready` has to do it from a later event-loop turn, or it is refused as busy.
    */
   observe(observer: (id: string, event: AgentEvent) => void): () => void
   /**

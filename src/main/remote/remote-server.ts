@@ -295,9 +295,10 @@ export interface RemoteChatSessionOperations {
    * Starts a turn with this text, or refuses - and answers as soon as that is decided, not when
    * the turn ends. It is the non-steering path: this is only called for an idle session, because a
    * prompt sent mid-turn waits in the host's own queue (`remote-prompt-queue.ts`) and reaches here
-   * when the turn ends. A prompt is never injected into a turn in flight.
+   * when the turn ends. A prompt is never injected into a turn in flight. Synchronous, so the queue
+   * can never claim a second message while the first is still being decided.
    */
-  prompt(chatId: string, text: string): AgentPromptResult | Promise<AgentPromptResult>
+  prompt(chatId: string, text: string): AgentPromptResult
   /**
    * Answers a pending tool permission. Race safety is the host's, not the phone's: the operation
    * is keyed on the approval id, so whichever client arrives first is the one acted on and a
@@ -320,6 +321,9 @@ export interface RemoteChatSessionOperations {
    */
   setModel(chatId: string, modelId: string): AgentPromptResult | Promise<AgentPromptResult>
 }
+
+/** The reason of last resort, for a refusal that brought none of its own. */
+const UNDELIVERED = 'The host could not deliver it.'
 
 /** Local close codes the phone can tell apart from a network drop. */
 const CLOSE_SESSION_RETIRED = 4001
@@ -965,8 +969,6 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
    */
   const promptQueue = createRemotePromptQueue(() => randomUUID())
   const queueWatchers = new Map<string, Set<(message: RemoteChatServerMessage) => void>>()
-  const draining = new Set<string>()
-  let stopObservingChats: (() => void) | null = null
 
   const broadcastQueue = (chatId: string): void => {
     const frame: RemoteChatServerMessage = { type: 'queue', items: promptQueue.list(chatId) }
@@ -979,35 +981,41 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
 
   /**
    * Hands the oldest waiting message to the session once it is idle. One per turn: delivering
-   * starts a turn, whose own end comes back here. A refusal puts the message back at the head -
-   * it is never dropped - and stops, so a session that cannot take messages is not retried in a
-   * loop; the next `ready` (or the phone withdrawing it) settles it.
+   * starts a turn, whose own end comes back here. A refusal puts the message back at the head with
+   * the reason, which the phone shows - it is never dropped - and stops, so a session that cannot
+   * take messages is not retried in a loop; the next `ready` or the phone editing it tries again.
    */
-  const drainQueue = async (chatId: string): Promise<void> => {
+  const drainQueue = (chatId: string): void => {
     const sessions = options.sessions
-    if (!sessions || draining.has(chatId) || sessionWorking(chatId)) return
-    if (options.chats?.snapshot(chatId)?.status !== 'ready') return
+    if (!sessions || options.chats?.snapshot(chatId)?.status !== 'ready') return
     const entry = promptQueue.take(chatId)
     if (!entry) return
-    draining.add(chatId)
     broadcastQueue(chatId)
+    let failure: string | null
     try {
-      const result = await sessions.prompt(chatId, entry.text.trim())
-      if (!result.ok) {
-        promptQueue.restore(chatId, entry)
-        broadcastQueue(chatId)
-      }
-    } catch {
-      promptQueue.restore(chatId, entry)
-      broadcastQueue(chatId)
-    } finally {
-      draining.delete(chatId)
+      const result = sessions.prompt(chatId, entry.text)
+      failure = result.ok ? null : (result.message ?? UNDELIVERED)
+    } catch (cause) {
+      failure = cause instanceof Error ? cause.message : UNDELIVERED
     }
+    if (failure === null) return
+    promptQueue.restore(chatId, entry, failure)
+    broadcastQueue(chatId)
   }
 
-  const onChatEvent = (chatId: string, event: AgentEvent): void => {
-    if (event.type === 'status' && event.status === 'ready') void drainQueue(chatId)
-  }
+  /**
+   * `ready` is published from inside the session manager, before it has let go of the turn: the
+   * session still refuses a prompt as busy, wakes parked behind the turn have not had their go, and
+   * a session being opened has yet to settle its create result over the snapshot. All of that is
+   * done by the next event-loop turn, so that is when the queue looks - and it looks again, rather
+   * than trusting the event, because a parked wake may have started a turn by then.
+   *
+   * Observed for the host's whole life, not the listener's: a message that was accepted is sent
+   * even when the turn ends while the listener is down or being rebound.
+   */
+  const stopObservingChats = options.chats?.observe?.((chatId, event) => {
+    if (event.type === 'status' && event.status === 'ready') setImmediate(drainQueue, chatId)
+  })
   const socketServer = new WebSocketServer({
     noServer: true,
     handleProtocols: (protocols) => (protocols.has(REMOTE_CHAT_PROTOCOL) ? REMOTE_CHAT_PROTOCOL : false),
@@ -1116,7 +1124,10 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
           : promptQueue.withdraw(chatId, message.id)
       if (!changed) return reply(false, 'That message is no longer waiting.')
       broadcastQueue(chatId)
-      return reply(true)
+      reply(true)
+      // Nothing waits in an idle session unless the head was refused, and that may be over now.
+      drainQueue(chatId)
+      return
     }
 
     // Every driving frame is correlated the same way but reported on its own channel, so a client
@@ -1160,14 +1171,14 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       promptQueue.enqueue(chatId, message.text.trim())
       broadcastQueue(chatId)
       answer({ ok: true })
-      void drainQueue(chatId)
+      drainQueue(chatId)
       return
     }
 
     try {
       answer(await perform(sessions, chatId, message))
     } catch (cause) {
-      refuse(cause instanceof Error ? cause.message : 'The host could not deliver it.')
+      refuse(cause instanceof Error ? cause.message : UNDELIVERED)
     }
   }
 
@@ -1301,8 +1312,6 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       clearInterval(heartbeat)
       heartbeat = null
     }
-    stopObservingChats?.()
-    stopObservingChats = null
     if (!running) return
     // `Server.close` waits for open connections and does not know about upgraded sockets at all,
     // so the chat sockets are dropped first rather than left to strand the shutdown. Dropped, not
@@ -1348,8 +1357,6 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
         // it was pinging. Unreferenced: a heartbeat is not a reason for the process to stay up.
         heartbeat = setInterval(sweepChatSockets, options.heartbeatMs ?? HEARTBEAT_MS)
         heartbeat.unref?.()
-        stopObservingChats?.()
-        stopObservingChats = options.chats?.observe?.(onChatEvent) ?? null
         // A later failure must not leave the state claiming to listen, so the long-lived handler
         // replaces the startup one rather than sharing it.
         next.on('error', (cause: Error) => {
@@ -1419,6 +1426,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     async shutdown(): Promise<void> {
       listeners.clear()
       stopPushDevices?.()
+      stopObservingChats?.()
       await stop()
     }
   }

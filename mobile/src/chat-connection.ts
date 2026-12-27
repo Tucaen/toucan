@@ -763,6 +763,26 @@ export function sendWillQueue(state: ChatConnectionState): boolean {
   return status === 'working' || state.queue.length > 0
 }
 
+/**
+ * What the host's queue is waiting for, to follow "waiting". Most of these end by themselves; the
+ * others say what holds the messages back, so they never read as on their way when they are not.
+ */
+export function queueWaitReason(state: ChatConnectionState): string {
+  if (pendingRequest(state)) return 'for your answer above'
+  switch (state.transcript?.status) {
+    case 'starting':
+      return 'for the session to start'
+    case 'auth_required':
+      return 'for the session to be signed in'
+    case 'exited':
+      return 'for the session to run again'
+    case 'ready':
+      return 'to be sent'
+    default:
+      return 'for the agent to finish'
+  }
+}
+
 /** What the composer offers, decided in one place so the button and the hint cannot disagree. */
 export function canSendDraft(state: ChatConnectionState): boolean {
   return sendBlockedReason(state) === null && promptTextProblem(state.draft) === null

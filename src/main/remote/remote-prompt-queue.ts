@@ -11,13 +11,16 @@ import type { RemoteQueuedPrompt } from '../../shared/remote-chat'
 export interface RemotePromptQueue {
   list(chatId: string): RemoteQueuedPrompt[]
   enqueue(chatId: string, text: string): RemoteQueuedPrompt
-  /** Rewrites a waiting entry; false when it is no longer waiting (already delivered or withdrawn). */
+  /**
+   * Rewrites a waiting entry and forgets why it was last refused; false when it is no longer
+   * waiting (already delivered or withdrawn).
+   */
   edit(chatId: string, id: string, text: string): boolean
   withdraw(chatId: string, id: string): boolean
   /** Claims the oldest entry for delivery, or undefined when nothing waits. */
   take(chatId: string): RemoteQueuedPrompt | undefined
-  /** Puts a claimed entry back at the head, because delivery was refused. */
-  restore(chatId: string, entry: RemoteQueuedPrompt): void
+  /** Puts a claimed entry back at the head, because delivery was refused, and keeps the reason. */
+  restore(chatId: string, entry: RemoteQueuedPrompt, failure: string): void
   /** Drops everything waiting for a chat, e.g. because its session was retired. */
   clear(chatId: string): void
 }
@@ -41,7 +44,7 @@ export function createRemotePromptQueue(newId: () => string): RemotePromptQueue 
       if (!current.some((entry) => entry.id === id)) return false
       store(
         chatId,
-        current.map((entry) => (entry.id === id ? { ...entry, text } : entry))
+        current.map((entry) => (entry.id === id ? { id, text } : entry))
       )
       return true
     },
@@ -60,8 +63,8 @@ export function createRemotePromptQueue(newId: () => string): RemotePromptQueue 
       store(chatId, rest)
       return head
     },
-    restore(chatId, entry) {
-      store(chatId, [entry, ...entries(chatId)])
+    restore(chatId, entry, failure) {
+      store(chatId, [{ ...entry, failure }, ...entries(chatId)])
     },
     clear: (chatId) => void queues.delete(chatId)
   }

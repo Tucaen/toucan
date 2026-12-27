@@ -45,7 +45,8 @@ import {
   REMOTE_CHAT_PROTOCOL,
   parseRemoteChatServerMessage,
   remoteChatBearerProtocol,
-  type RemoteChatServerMessage
+  type RemoteChatServerMessage,
+  type RemoteQueuedPrompt
 } from '../src/shared/remote-chat'
 
 /**
@@ -897,10 +898,10 @@ describe('sending a message over a chat socket', () => {
  * editable and withdrawable, and is delivered one per idle turn - the desktop outbox's semantics.
  */
 describe('queueing a message while the session works', () => {
-  async function queueFrame(socket: ChatSocket): Promise<{ id: string; text: string }[]> {
+  async function queueFrame(socket: ChatSocket): Promise<RemoteQueuedPrompt[]> {
     const message = await socket.next()
     assert.equal(message.type, 'queue')
-    return (message as { items: { id: string; text: string }[] }).items
+    return (message as { items: RemoteQueuedPrompt[] }).items
   }
 
   test('a prompt during a turn is accepted and queued, not refused and not sent', async () => {
@@ -1001,8 +1002,9 @@ describe('queueing a message while the session works', () => {
     socket.close()
   })
 
-  test('a refused delivery keeps the message queued instead of dropping it', async () => {
-    const sessions = recordingSessions(() => ({ ok: false, message: 'The agent session is busy.' }))
+  test('a refused delivery keeps the message queued and says why, until an edit or a turn end retries it', async () => {
+    let refusal: string | null = 'The agent session is not ready.'
+    const sessions = recordingSessions(() => (refusal === null ? { ok: true } : { ok: false, message: refusal }))
     const { chats, socket } = await joinedChat({ sessions: sessions.operations })
     chats.publish('chat-1', { type: 'status', status: 'working' })
     await socket.next()
@@ -1013,10 +1015,19 @@ describe('queueing a message while the session works', () => {
     chats.publish('chat-1', { type: 'status', status: 'ready' })
     await socket.next()
     await queueFrame(socket) // claimed
+    const [restored] = await queueFrame(socket)
+    assert.equal(restored!.text, 'keep me')
+    assert.equal(restored!.failure, 'The agent session is not ready.')
+
+    refusal = null
+    await socket.send(JSON.stringify({ type: 'queue_edit', requestId: 'e1', id: restored!.id, text: 'keep me!' }))
+    assert.deepEqual(await queueFrame(socket), [{ id: restored!.id, text: 'keep me!' }], 'the old reason is gone')
+    assert.equal((await socket.next()).type, 'queue_result')
+    assert.deepEqual(await queueFrame(socket), [])
     assert.deepEqual(
-      (await queueFrame(socket)).map((item) => item.text),
-      ['keep me']
-    ) // restored
+      sessions.prompts.map((p) => p.text),
+      ['keep me', 'keep me!']
+    )
     socket.close()
   })
 
