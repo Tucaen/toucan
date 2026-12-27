@@ -53,7 +53,6 @@ import {
 import type {
   AgentActivity,
   AgentDecisionResponseContent,
-  AgentEvent,
   AgentPromptResult,
   ProviderUsageReport
 } from '../../shared/agent'
