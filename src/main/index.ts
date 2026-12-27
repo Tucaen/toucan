@@ -1088,10 +1088,17 @@ void app.whenReady().then(async () => {
     } catch {
       // Names are a courtesy; the warning stands without them.
     }
-    return collectQuitActivity(agentManager.backgroundWork(), agentManager.workingSessions(), (id) => labels.get(id))
+    return collectQuitActivity(
+      agentManager.backgroundWork(),
+      agentManager.workingSessions(),
+      (id) => labels.get(id),
+      // `remote` is declared below; this only runs from an exit or a phone request, after it exists.
+      remote.queuedPromptCount()
+    )
   }
   // Closing the window, quitting, and restarting into an update all end every hosted session, so
-  // all three ask the same guard whether that costs background tasks or a turn in flight first.
+  // all three ask the same guard whether that costs background tasks, a turn in flight or queued phone
+  // messages first.
   const quitGuard = createQuitGuard({
     activity: quitActivity,
     ask: async (warning) => {

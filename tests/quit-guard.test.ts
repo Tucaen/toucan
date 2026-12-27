@@ -13,7 +13,7 @@ import {
   type QuitWarning
 } from '../src/main/quit-guard'
 
-const NOTHING: QuitActivity = { background: [], working: [] }
+const NOTHING: QuitActivity = { background: [], working: [], queued: 0 }
 
 describe('describeQuitRisk', () => {
   it('says nothing when no session has anything at stake', () => {
@@ -28,7 +28,8 @@ describe('describeQuitRisk', () => {
           { name: 'API server', tasks: 2 },
           { name: 'Docs', tasks: 1 }
         ],
-        working: []
+        working: [],
+        queued: 0
       },
       'quit'
     )
@@ -41,26 +42,26 @@ describe('describeQuitRisk', () => {
   })
 
   it('uses the singular for one task in one session', () => {
-    const warning = describeQuitRisk({ background: [{ name: 'A', tasks: 1 }], working: [] }, 'quit')
+    const warning = describeQuitRisk({ background: [{ name: 'A', tasks: 1 }], working: [], queued: 0 }, 'quit')
     assert.equal(warning?.message, '1 background task still running in 1 session.')
   })
 
   it('words the update restart as an update', () => {
-    const warning = describeQuitRisk({ background: [{ name: 'A', tasks: 1 }], working: [] }, 'update')
+    const warning = describeQuitRisk({ background: [{ name: 'A', tasks: 1 }], working: [], queued: 0 }, 'update')
     assert.equal(warning?.title, 'Restart to update?')
     assert.equal(warning?.proceedLabel, 'Restart anyway')
     assert.match(warning?.detail ?? '', /Restarting to install the update/)
   })
 
   it('warns about a mid-turn session that has no background tasks', () => {
-    const warning = describeQuitRisk({ background: [], working: [{ name: 'Refactor', tasks: 0 }] }, 'quit')
+    const warning = describeQuitRisk({ background: [], working: [{ name: 'Refactor', tasks: 0 }], queued: 0 }, 'quit')
     assert.equal(warning?.message, '1 session in the middle of a turn.')
     assert.match(warning?.detail ?? '', /Working:\n• Refactor/)
   })
 
   it('lists a session that is both only under background tasks', () => {
     const both = { name: 'Busy', tasks: 2 }
-    const warning = describeQuitRisk({ background: [both], working: [both] }, 'quit')
+    const warning = describeQuitRisk({ background: [both], working: [both], queued: 0 }, 'quit')
     assert.equal(
       warning?.message,
       '2 background tasks still running in 1 session and 1 session in the middle of a turn.'
@@ -70,10 +71,60 @@ describe('describeQuitRisk', () => {
 
   it('caps the named sessions', () => {
     const background = Array.from({ length: 8 }, (_, i) => ({ name: `s${i}`, tasks: 1 }))
-    const warning = describeQuitRisk({ background, working: [] }, 'quit')
+    const warning = describeQuitRisk({ background, working: [], queued: 0 }, 'quit')
     assert.match(warning?.detail ?? '', /• s4/)
     assert.doesNotMatch(warning?.detail ?? '', /• s5/)
     assert.match(warning?.detail ?? '', /and 3 more/)
+  })
+})
+
+describe('describeQuitRisk with messages queued from a phone', () => {
+  it('warns when a queued message is the only thing that would be lost', () => {
+    assert.deepEqual(describeQuitRisk({ ...NOTHING, queued: 1 }, 'quit'), {
+      title: 'Quit Toucan?',
+      message: '1 message queued from a phone still waiting to be sent.',
+      detail: 'The queued message will be lost when Toucan closes.',
+      proceedLabel: 'Quit anyway'
+    })
+  })
+
+  it('uses the plural, and words the update restart as one', () => {
+    assert.deepEqual(describeQuitRisk({ ...NOTHING, queued: 3 }, 'update'), {
+      title: 'Restart to update?',
+      message: '3 messages queued from a phone still waiting to be sent.',
+      detail: 'The queued messages will be lost when Toucan restarts to install the update.',
+      proceedLabel: 'Restart anyway'
+    })
+  })
+
+  it('adds the queued messages to the other things at stake', () => {
+    const background = [{ name: 'Server', tasks: 1 }]
+    const working = [{ name: 'Refactor', tasks: 0 }]
+    const warning = describeQuitRisk({ background, working, queued: 2 }, 'quit')
+    assert.equal(
+      warning?.message,
+      '1 background task still running in 1 session, 1 session in the middle of a turn and ' +
+        '2 messages queued from a phone still waiting to be sent.'
+    )
+    assert.equal(
+      warning?.detail,
+      'Closing Toucan stops them, and nothing resumes them when it opens again. ' +
+        'The queued messages will be lost.\n\nBackground tasks:\n• Server\n\nWorking:\n• Refactor'
+    )
+    const one = describeQuitRisk({ background: [], working, queued: 1 }, 'update')
+    assert.equal(
+      one?.message,
+      '1 session in the middle of a turn and 1 message queued from a phone still waiting to be sent.'
+    )
+    assert.match(one?.detail ?? '', /stops them\. The queued message will be lost\./)
+  })
+
+  it('leaves the warning as it was with nothing queued', () => {
+    const warning = describeQuitRisk({ background: [], working: [{ name: 'Refactor', tasks: 0 }], queued: 0 }, 'quit')
+    assert.equal(
+      warning?.detail,
+      'Closing Toucan stops them, and nothing resumes them when it opens again.\n\nWorking:\n• Refactor'
+    )
   })
 })
 
@@ -85,7 +136,8 @@ describe('collectQuitActivity', () => {
         { id: 'bbbbbbbb-2222', tasks: 1, byType: { local_agent: 1 } }
       ],
       ['aaaaaaaa-1111', 'cccccccc-3333'],
-      (id) => (id === 'aaaaaaaa-1111' ? ' Server ' : undefined)
+      (id) => (id === 'aaaaaaaa-1111' ? ' Server ' : undefined),
+      2
     )
     assert.deepEqual(activity.background, [
       { name: 'Server', tasks: 2 },
@@ -96,11 +148,12 @@ describe('collectQuitActivity', () => {
       { name: 'cccccccc', tasks: 0 }
     ])
     assert.equal(backgroundTaskTotal(activity.background), 3)
+    assert.equal(activity.queued, 2)
   })
 })
 
 describe('createQuitGuard', () => {
-  const warningActivity: QuitActivity = { background: [{ name: 'A', tasks: 1 }], working: [] }
+  const warningActivity: QuitActivity = { background: [{ name: 'A', tasks: 1 }], working: [], queued: 0 }
 
   it('lets the exit through without asking when nothing is at stake', async () => {
     let asked = 0
@@ -180,7 +233,7 @@ describe('createQuitGuard', () => {
 })
 
 describe('createQuitGuard clearance', () => {
-  const warningActivity: QuitActivity = { background: [{ name: 'A', tasks: 1 }], working: [] }
+  const warningActivity: QuitActivity = { background: [{ name: 'A', tasks: 1 }], working: [], queued: 0 }
 
   function guardAt(clock: { time: number }, answer = true) {
     let asked = 0

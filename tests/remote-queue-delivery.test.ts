@@ -264,6 +264,21 @@ describe('a message queued from the phone, against the real session manager', ()
     })
   }
 
+  test('is counted for the quit warning while it waits, but not once its chat is gone', async () => {
+    const { adapter, server, joined } = await midTurn()
+    assert.equal(server.queuedPromptCount(), 0)
+    await joined.say('one')
+    await joined.say('two')
+    assert.equal(server.queuedPromptCount(), 2)
+
+    adapter.endTurn()
+    await until(() => adapter.prompts.length === 2, 'the first queued message was sent')
+    assert.equal(server.queuedPromptCount(), 1)
+
+    server.publishWorkspace({ projects: [], chats: [] })
+    assert.equal(server.queuedPromptCount(), 0)
+  })
+
   test('several are sent in order, each once, with the phone gone the whole time', async () => {
     const { adapter, joined, phone } = await midTurn()
     for (const text of ['one', '/compact', 'three']) await joined.say(text)

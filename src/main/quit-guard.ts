@@ -3,7 +3,7 @@ import type { BackgroundWork } from './acp-session-manager'
 /**
  * Closing Toucan, or restarting it into an update, kills every agent session it hosts - and with
  * them whatever a session still had running in the background (a dev server, a watcher, a
- * sub-agent) and any turn in flight. Neither is visible from the window the user just closed, so
+ * sub-agent) and any turn in flight, and loses the messages a phone has queued. None is visible from the window the user just closed, so
  * the decision to warn is made here, once, for both exits.
  *
  * `describeQuitRisk` is the pure half (what is at stake, how it reads); `createQuitGuard` owns the
@@ -26,6 +26,8 @@ export interface QuitActivity {
   background: QuitSession[]
   /** Sessions that are mid-turn, background tasks or not. */
   working: QuitSession[]
+  /** Messages queued from a phone and not yet sent; they live only in memory. */
+  queued: number
 }
 
 export interface QuitWarning {
@@ -55,13 +57,15 @@ function nameList(sessions: readonly QuitSession[]): string {
 export function collectQuitActivity(
   background: readonly BackgroundWork[],
   workingIds: readonly string[],
-  labelFor: (nodeId: string) => string | undefined
+  labelFor: (nodeId: string) => string | undefined,
+  queued: number
 ): QuitActivity {
   const name = (id: string): string => labelFor(id)?.trim() || id.slice(0, 8)
   const tasksOf = new Map(background.map((work) => [work.id, work.tasks]))
   return {
     background: background.map((work) => ({ name: name(work.id), tasks: work.tasks })),
-    working: workingIds.map((id) => ({ name: name(id), tasks: tasksOf.get(id) ?? 0 }))
+    working: workingIds.map((id) => ({ name: name(id), tasks: tasksOf.get(id) ?? 0 })),
+    queued
   }
 }
 
@@ -78,8 +82,9 @@ export function backgroundTaskTotal(background: readonly QuitSession[]): number 
  * restart into an update shows the same warning on the phone (see `remote-app-update.ts`).
  */
 export function describeQuitRisk(activity: QuitActivity, reason: QuitReason): QuitWarning | null {
-  const { background, working } = activity
-  if (background.length === 0 && working.length === 0) return null
+  const { background, working, queued } = activity
+  const stopsSessions = background.length > 0 || working.length > 0
+  if (!stopsSessions && queued === 0) return null
 
   const parts: string[] = []
   if (background.length > 0) {
@@ -87,6 +92,8 @@ export function describeQuitRisk(activity: QuitActivity, reason: QuitReason): Qu
     parts.push(`${plural(tasks, 'background task')} still running in ${plural(background.length, 'session')}`)
   }
   if (working.length > 0) parts.push(`${plural(working.length, 'session')} in the middle of a turn`)
+  if (queued > 0) parts.push(`${plural(queued, 'message')} queued from a phone still waiting to be sent`)
+  const last = parts.pop()
 
   const lines: string[] = []
   if (background.length > 0) lines.push(`Background tasks:\n${nameList(background)}`)
@@ -94,15 +101,24 @@ export function describeQuitRisk(activity: QuitActivity, reason: QuitReason): Qu
   const workingOnly = working.filter((session) => session.tasks === 0)
   if (workingOnly.length > 0) lines.push(`Working:\n${nameList(workingOnly)}`)
 
-  const consequence =
-    reason === 'update'
-      ? 'Restarting to install the update stops them.'
-      : 'Closing Toucan stops them, and nothing resumes them when it opens again.'
+  const consequences: string[] = []
+  if (stopsSessions) {
+    consequences.push(
+      reason === 'update'
+        ? 'Restarting to install the update stops them.'
+        : 'Closing Toucan stops them, and nothing resumes them when it opens again.'
+    )
+  }
+  if (queued > 0) {
+    const lost = `The queued ${queued === 1 ? 'message' : 'messages'} will be lost`
+    const when = reason === 'update' ? 'Toucan restarts to install the update' : 'Toucan closes'
+    consequences.push(stopsSessions ? `${lost}.` : `${lost} when ${when}.`)
+  }
 
   return {
     title: reason === 'update' ? 'Restart to update?' : 'Quit Toucan?',
-    message: `${parts.join(' and ')}.`,
-    detail: `${consequence}\n\n${lines.join('\n\n')}`,
+    message: `${parts.length > 0 ? `${parts.join(', ')} and ${last}` : last}.`,
+    detail: [consequences.join(' '), ...lines].join('\n\n'),
     proceedLabel: reason === 'update' ? 'Restart anyway' : 'Quit anyway'
   }
 }

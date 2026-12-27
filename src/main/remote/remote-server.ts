@@ -132,6 +132,11 @@ export interface RemoteAccessServer {
   /** The projection last published, as the phone is served it (orchestration state not folded in). */
   workspace(): RemoteWorkspaceProjection
   /**
+   * Messages queued from a phone that are still waiting, over the chats the desktop still lists -
+   * one whose node is gone can no longer be sent. They are not persisted, so quitting loses them.
+   */
+  queuedPromptCount(): number
+  /**
    * The orchestration seam this host reads for phones, so a main-side reader of the same state
    * (phone notifications) asks exactly what the phone routes ask rather than a second copy.
    */
@@ -1415,6 +1420,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       snapshot = { ...projection, updatedAt: now() }
     },
     workspace: () => snapshot,
+    queuedPromptCount: () => snapshot.chats.reduce((sum, chat) => sum + promptQueue.list(chat.id).length, 0),
     ...(options.orchestration ? { orchestration: options.orchestration } : {}),
     onChange(listener): () => void {
       listeners.add(listener)
