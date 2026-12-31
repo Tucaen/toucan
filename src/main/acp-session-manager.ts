@@ -1681,6 +1681,40 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     running.backgroundShellCalls.clear()
   }
 
+  /**
+   * Ends one prompt, answered or not. Whichever way it ended, every subscriber has to hear it: the
+   * card, the "Needs approval" badge and the phone push all stand until its `*_resolved` arrives.
+   */
+  const settleApproval = (
+    running: RunningAgent,
+    approvalId: string,
+    outcome: RequestPermissionResponse['outcome'] = { outcome: 'cancelled' }
+  ): void => {
+    const pending = running.pendingApprovals.get(approvalId)
+    if (!pending) return
+    running.pendingApprovals.delete(approvalId)
+    pending.resolve({ outcome })
+    send(running, { type: 'approval_resolved', approvalId })
+  }
+
+  const settleElicitation = (
+    running: RunningAgent,
+    requestId: string,
+    response: CreateElicitationResponse = { action: 'cancel' }
+  ): void => {
+    const pending = running.pendingElicitations.get(requestId)
+    if (!pending) return
+    running.pendingElicitations.delete(requestId)
+    pending.resolve(response)
+    send(running, { type: 'decision_resolved', requestId })
+  }
+
+  /** The session is gone (stopped or exited), so nobody waits on what it asked any more. */
+  const cancelPendingPrompts = (running: RunningAgent): void => {
+    for (const approvalId of [...running.pendingApprovals.keys()]) settleApproval(running, approvalId)
+    for (const requestId of [...running.pendingElicitations.keys()]) settleElicitation(running, requestId)
+  }
+
   const publishShellCount = (running: RunningAgent): void => {
     const count = running.backgroundShellCalls.size
     setBackgroundTasks(running, count > 0 ? { [CODEX_SHELL_TASK_TYPE]: count } : {})
@@ -2119,12 +2153,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     running.wakeGate?.dispose()
     running.stopping = true
     clearBackgroundTasks(running)
-    for (const pending of running.pendingApprovals.values()) {
-      pending.resolve({ outcome: { outcome: 'cancelled' } })
-    }
-    running.pendingApprovals.clear()
-    for (const pending of running.pendingElicitations.values()) pending.resolve({ action: 'cancel' })
-    running.pendingElicitations.clear()
+    cancelPendingPrompts(running)
     running.authentication?.dispose()
     running.orchestratorGrant?.revoke()
     running.messagingGrant?.revoke()
@@ -2546,7 +2575,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
             if (signal) closeAutonomousTurn(running, signal)
           }
         )
-        .onRequest(methods.client.session.requestPermission, ({ params }) => {
+        .onRequest(methods.client.session.requestPermission, ({ params, signal }) => {
           const approvalId = crypto.randomUUID()
           // Not `options`: that is the manager's own construction argument in every enclosing
           // scope here, and shadowing it hides the very seam these handlers are injected through.
@@ -2562,14 +2591,17 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
             options: permissionOptions,
             activity: activityFromUpdate(params.toolCall)
           })
-          return new Promise((resolve) =>
+          return new Promise((resolve) => {
             pendingApprovals.set(approvalId, {
               resolve,
               optionIds: new Set(permissionOptions.map((option) => option.id))
             })
-          )
+            // The agent withdrew the request (`$/cancel_request`): both adapters do when the turn
+            // that asked is stopped, and then wait for no answer.
+            signal.addEventListener('abort', () => settleApproval(running, approvalId), { once: true })
+          })
         })
-        .onRequest(methods.client.elicitation.create, async ({ params }) => {
+        .onRequest(methods.client.elicitation.create, async ({ params, signal }) => {
           const elicitation = params
           if (elicitation.mode === 'url' && 'url' in elicitation && typeof elicitation.url === 'string') {
             const authentication = running.authentication?.elicit(elicitation.url, elicitation.message)
@@ -2588,7 +2620,11 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
               type: 'decision_request',
               request: { id: requestId, message: elicitation.message, questions }
             })
-            return new Promise((resolve) => pendingElicitations.set(requestId, { resolve }))
+            return new Promise((resolve) => {
+              pendingElicitations.set(requestId, { resolve })
+              // Withdrawn by the agent, exactly like a permission request above.
+              signal.addEventListener('abort', () => settleElicitation(running, requestId), { once: true })
+            })
           }
           return elicitationNotShown('its elicitation mode is not supported')
         })
@@ -2704,6 +2740,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         // The adapter took its shells and subagents with it. The `exited` below resets every
         // subscriber's count (the reducer zeroes it on any status past ready/working).
         clearBackgroundTasks(running)
+        cancelPendingPrompts(running)
         // A token outlives nothing: no process, no orchestrator to act for, no session to speak as.
         running.orchestratorGrant?.revoke()
         running.messagingGrant?.revoke()
@@ -2972,23 +3009,15 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       if (!pending) return REQUEST_ALREADY_ANSWERED
       if (optionId !== undefined && !pending.optionIds.has(optionId))
         return { ok: false, message: 'That option was not offered for this approval.' }
-      running.pendingApprovals.delete(approvalId)
-      pending.resolve({
-        outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
-      })
-      // Whoever answered, every subscriber must see the pending approval retire.
-      send(running, { type: 'approval_resolved', approvalId })
+      settleApproval(running, approvalId, optionId ? { outcome: 'selected', optionId } : undefined)
       return { ok: true }
     },
 
     resolveElicitation(id, requestId, content): AgentPromptResult {
       const running = agents.get(id)
       if (!running) return SESSION_NOT_RUNNING
-      const pending = running.pendingElicitations.get(requestId)
-      if (!pending) return REQUEST_ALREADY_ANSWERED
-      running.pendingElicitations.delete(requestId)
-      pending.resolve(content ? { action: 'accept', content } : { action: 'cancel' })
-      send(running, { type: 'decision_resolved', requestId })
+      if (!running.pendingElicitations.has(requestId)) return REQUEST_ALREADY_ANSWERED
+      settleElicitation(running, requestId, content ? { action: 'accept', content } : undefined)
       return { ok: true }
     },
 

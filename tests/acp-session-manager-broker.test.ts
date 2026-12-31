@@ -747,3 +747,112 @@ test('only file-writing tool calls reach the outcome index', async () => {
   // can tell the index this session is over.
   await until(() => finalized > 0)
 })
+
+/**
+ * An adapter with a permission request and a question open at once, and the two ways a prompt ends
+ * that nobody answered: Stop, where both real adapters withdraw what they asked with
+ * `$/cancel_request` before the turn settles, and the process dying under it.
+ */
+function abandoningAdapter(appPath: string): void {
+  const directory = join(appPath, 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(
+    join(directory, 'index.js'),
+    `
+const readline = require('node:readline')
+const lines = readline.createInterface({ input: process.stdin })
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+let pendingPrompt
+lines.on('line', (line) => {
+  const request = JSON.parse(line)
+  if (request.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })
+  } else if (request.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'live-session' } })
+  } else if (request.method === 'session/prompt') {
+    pendingPrompt = request.id
+    send({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {
+      sessionId: 'live-session',
+      toolCall: { toolCallId: 'call-1', title: 'Run npm test', kind: 'execute' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+    } })
+    send({ jsonrpc: '2.0', id: 901, method: 'elicitation/create', params: {
+      mode: 'form', sessionId: 'live-session', message: 'Please answer the following questions.',
+      requestedSchema: { type: 'object', properties: { scope: {
+        type: 'string', title: 'Scope', oneOf: [{ const: 'Read-only', title: 'Read-only' }]
+      } } }
+    } })
+    if (request.params.prompt[0].text === 'ask, then die') setTimeout(() => process.exit(1), 100)
+  } else if (request.method === 'session/cancel') {
+    for (const requestId of [900, 901]) send({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId } })
+    send({ jsonrpc: '2.0', id: pendingPrompt, result: { stopReason: 'cancelled' } })
+  }
+})
+`,
+    'utf8'
+  )
+}
+
+async function withOpenPrompts(
+  prompt: string,
+  run: (session: {
+    manager: ReturnType<typeof createAcpSessionManager>
+    broker: ReturnType<typeof createAgentEventBroker>
+    events: AgentEvent[]
+    turn: Promise<unknown>
+    approvalId: string
+    requestId: string
+  }) => Promise<void>
+): Promise<void> {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-abandoned-'))
+  abandoningAdapter(appPath)
+  const broker = createAgentEventBroker()
+  const owner = { isDestroyed: () => false, send: () => {} } as unknown as WebContents
+  const events: AgentEvent[] = []
+  broker.subscribe('node-1', (event) => events.push(event))
+  const manager = createAcpSessionManager({ appPath, broker })
+  try {
+    await manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, owner)
+    const turn = manager.prompt('node-1', prompt).catch(() => undefined)
+    const pending = await until(() => {
+      const snapshot = broker.snapshot('node-1')
+      const request = snapshot?.decisionRequests[0]
+      return snapshot?.approval && request ? { approvalId: snapshot.approval.id, requestId: request.id } : undefined
+    })
+    await run({ manager, broker, events, turn, ...pending })
+  } finally {
+    manager.killAll()
+  }
+}
+
+test('prompts the agent withdraws when its turn is stopped are retired for every client', async () => {
+  await withOpenPrompts('ask me', async ({ manager, broker, events, turn, approvalId, requestId }) => {
+    manager.cancel('node-1')
+    await turn
+
+    assert.equal(broker.snapshot('node-1')?.approval, null)
+    assert.deepEqual(broker.snapshot('node-1')?.decisionRequests, [])
+    assert.deepEqual(
+      events.filter((event) => event.type === 'approval_resolved' || event.type === 'decision_resolved'),
+      [
+        { type: 'approval_resolved', approvalId },
+        { type: 'decision_resolved', requestId }
+      ]
+    )
+    // Nobody is waiting on them any more, so a phone still showing the card is told so.
+    assert.match(manager.resolveApproval('node-1', approvalId, 'allow').message ?? '', /already answered/)
+    assert.match(manager.resolveElicitation('node-1', requestId).message ?? '', /already answered/)
+  })
+})
+
+test('an adapter that dies with prompts open retires them with the session', async () => {
+  await withOpenPrompts('ask, then die', async ({ broker, events, approvalId, requestId }) => {
+    await until(() => (broker.snapshot('node-1')?.status === 'exited' ? true : undefined))
+
+    assert.equal(broker.snapshot('node-1')?.approval, null)
+    assert.deepEqual(broker.snapshot('node-1')?.decisionRequests, [])
+    assert.equal(events.filter((event) => event.type === 'approval_resolved').length, 1)
+    assert.ok(events.some((event) => event.type === 'approval_resolved' && event.approvalId === approvalId))
+    assert.ok(events.some((event) => event.type === 'decision_resolved' && event.requestId === requestId))
+  })
+})
