@@ -352,6 +352,25 @@ test('an approval answered anywhere clears the pending approval every subscriber
   assert.equal(resolved.approval, null)
 })
 
+test('approvals pending at once are answered one after the other, none lost', () => {
+  const approval = (approvalId: string): AgentEvent => ({
+    type: 'approval',
+    approvalId,
+    title: approvalId,
+    options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }]
+  })
+  const resolved = (approvalId: string): AgentEvent => ({ type: 'approval_resolved', approvalId })
+
+  const three = fold([approval('ap-1'), approval('ap-2'), approval('ap-3'), approval('ap-2')])
+  assert.equal(three.approval?.id, 'ap-1')
+  // Withdrawn while it waited behind the one on screen.
+  const two = fold([resolved('ap-2')], three)
+  assert.equal(two.approval?.id, 'ap-1')
+  const one = fold([resolved('ap-1')], two)
+  assert.equal(one.approval?.id, 'ap-3')
+  assert.equal(fold([resolved('ap-3')], one).approval, null)
+})
+
 test('a stale approval_resolved does not clear a newer pending approval', () => {
   const state = fold([
     {

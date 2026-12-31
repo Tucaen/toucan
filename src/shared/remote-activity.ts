@@ -120,12 +120,13 @@ export function slimAgentEvent(event: AgentEvent): AgentEvent {
 export function slimTranscriptState(state: AgentTranscriptState): AgentTranscriptState {
   const activities: AgentTranscriptState['activities'] = {}
   for (const [id, activity] of Object.entries(state.activities)) activities[id] = slimActivity(activity)
+  const slimApproval = <T extends { activity?: AgentActivity }>(approval: T): T =>
+    approval.activity ? { ...approval, activity: slimActivity(approval.activity) } : approval
   return {
     ...state,
     activities,
-    approval: state.approval?.activity
-      ? { ...state.approval, activity: slimActivity(state.approval.activity) }
-      : state.approval
+    approval: state.approval && slimApproval(state.approval),
+    ...(state.queuedApprovals ? { queuedApprovals: state.queuedApprovals.map(slimApproval) } : {})
   }
 }
 

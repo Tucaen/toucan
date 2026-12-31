@@ -123,7 +123,10 @@ export interface AgentTranscriptState {
   /** First-seen event order used to place activity and reasoning inline with dialogue. */
   transcript: AgentTranscriptEntry[]
   plan: AgentPlanEntry[]
+  /** The permission request presented; the oldest one still pending. */
   approval: AgentApprovalState | null
+  /** Permission requests pending behind it (parallel tool calls), oldest first. Absent from older hosts. */
+  queuedApprovals?: AgentApprovalState[]
   /** FIFO of provider-native questions; the head is the one presented. */
   decisionRequests: AgentDecisionRequest[]
   authMethods: AgentAuthMethod[]
@@ -326,6 +329,16 @@ function foldTurnOutcome(
     : { ...next, outcomes }
 }
 
+/** Every permission request the agent still waits on, the presented one first. */
+export function openApprovals(state: AgentTranscriptState): AgentApprovalState[] {
+  return state.approval ? [state.approval, ...(state.queuedApprovals ?? [])] : []
+}
+
+function withPendingApprovals(state: AgentTranscriptState, pending: AgentApprovalState[]): AgentTranscriptState {
+  const [approval = null, ...queuedApprovals] = pending
+  return { ...state, approval, queuedApprovals }
+}
+
 /**
  * Folds one live, replayed, or locally originated event into the transcript. `now` stamps
  * first-seen activity timing (ACP reports none), passed in so replays and tests stay deterministic.
@@ -390,20 +403,28 @@ export function foldAgentEvent(
       return { ...state, efforts: event.efforts }
     case 'commands':
       return { ...state, commands: event.commands }
-    case 'approval':
-      return {
-        ...state,
-        approval: {
-          id: event.approvalId,
-          title: event.title,
-          options: event.options,
-          ...(event.activity ? { activity: event.activity } : {})
-        }
+    case 'approval': {
+      const raised: AgentApprovalState = {
+        id: event.approvalId,
+        title: event.title,
+        options: event.options,
+        ...(event.activity ? { activity: event.activity } : {})
       }
+      const pending = openApprovals(state)
+      return withPendingApprovals(
+        state,
+        pending.some((approval) => approval.id === raised.id)
+          ? pending.map((approval) => (approval.id === raised.id ? raised : approval))
+          : [...pending, raised]
+      )
+    }
     case 'approval_resolved':
-    case 'local_approval_resolved':
-      // A stale resolution (an already-superseded approval) must not clear a newer request.
-      return state.approval?.id === event.approvalId ? { ...state, approval: null } : state
+    case 'local_approval_resolved': {
+      // Only the request it names: another one the agent still waits on must stay on screen.
+      const pending = openApprovals(state)
+      const left = pending.filter((approval) => approval.id !== event.approvalId)
+      return left.length === pending.length ? state : withPendingApprovals(state, left)
+    }
     case 'decision_request': {
       const existing = state.decisionRequests.findIndex((request) => request.id === event.request.id)
       return {
