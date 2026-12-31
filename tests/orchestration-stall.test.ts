@@ -371,7 +371,10 @@ test('a merged, answered or superseded ticket is dropped, and its timer with it'
 })
 
 test('an unlinked or closed session, and a stopped orchestration, leave no timer behind', async () => {
-  const { home, toucan } = await started('3', '4', '5')
+  const { home, toucan } = await started('3', '4', '5', '6')
+  assert.equal(toucan.timers.size, 4)
+  // Stopped with its node still on the canvas: a discarded or replaced attempt.
+  toucan.broker.end(nodeOf('6'), 'stopped')
   assert.equal(toucan.timers.size, 3)
   toucan.waker.unbind(nodeOf('3'))
   assert.equal(toucan.timers.size, 2)
