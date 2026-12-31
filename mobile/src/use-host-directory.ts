@@ -10,9 +10,12 @@ import {
   type HostDraft,
   type SavedHost
 } from './hosts'
+import { onReturn } from './foreground'
 import { newLocalId } from './local-id'
 import {
   appliedHostProbe,
+  forgottenHostStatuses,
+  hostHeardSince,
   notedHostOutcome,
   hostProbeDelayMs,
   hostStatus,
@@ -124,6 +127,17 @@ export function useHostDirectory(): HostDirectoryController {
   const hostsRef = useRef(directory.hosts)
   hostsRef.current = directory.hosts
 
+  /** Counts returns to the app, each of which restarts the probes: the timers stood still meanwhile. */
+  const [returns, setReturns] = useState(0)
+  useEffect(
+    () =>
+      onReturn(() => {
+        setStatuses(forgottenHostStatuses)
+        setReturns((count) => count + 1)
+      }),
+    []
+  )
+
   /** One timer chain per host, because hosts fail independently and so must retry independently. */
   useEffect(() => {
     let disposed = false
@@ -144,8 +158,13 @@ export function useHostDirectory(): HostDirectoryController {
       }
       const run = async (): Promise<void> => {
         if (disposed) return
+        const startedAt = Date.now()
         const result = await verifyHost(host, controller.signal)
         if (disposed) return
+        if (!result.ok && hostHeardSince(hostStatus(statusesRef.current, host.id), startedAt)) {
+          schedule()
+          return
+        }
         const probe: HostProbe = result.ok
           ? { ok: true }
           : result.kind === 'unauthorized'
@@ -164,7 +183,7 @@ export function useHostDirectory(): HostDirectoryController {
       controller.abort()
       for (const timer of timers) window.clearTimeout(timer)
     }
-  }, [probeSignature, revokeHost])
+  }, [probeSignature, returns, revokeHost])
 
   const host = useMemo(() => selectedHost(directory), [directory])
 

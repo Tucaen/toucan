@@ -17,8 +17,9 @@ class StubSocket {
   onmessage: ((event: { data: string }) => void) | null = null
   onclose: (() => void) | null = null
 
-  constructor() {
-    StubSocket.latest = this
+  constructor(url: string) {
+    // The screen also opens the live workspace; the frames below are the chat's.
+    if (url.includes('/api/chats/')) StubSocket.latest = this
   }
 
   send(): void {}

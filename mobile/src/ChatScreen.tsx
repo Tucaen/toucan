@@ -68,7 +68,6 @@ import ProviderSignIn from './ProviderSignIn'
 import { useSlashCompletion } from './SlashCommandCompletion'
 import { orchestratorTicketWorktrees, questionTabLabel, selectedQuestion, visibleQuestions } from './open-questions'
 import {
-  WORKSPACE_POLL_MS,
   closeChat,
   continueSpawns,
   fetchWorkspace,
@@ -78,6 +77,7 @@ import {
 } from './remote-client'
 import { appendDictation, voiceStatusLine, type MobileVoiceStatus } from './voice-input'
 import { useChatConnection, type ChatConnection } from './use-chat-connection'
+import { useWorkspace } from './use-workspace'
 
 /**
  * One chat, read live and written to. The transcript is the shared reducer state the connection
@@ -129,44 +129,17 @@ export default function ChatScreen({
   const connection = useChatConnection(host, chatId, onUnauthorized)
   const [summary, setSummary] = useState(initialSummary)
 
-  // A reloaded deep link arrives without the list's knowledge of the chat; one workspace read
-  // restores the title. Unauthorized here means this *host* stopped accepting the token - which
-  // sends only this host back to pairing, not the device.
+  // A reloaded deep link arrives without the list's knowledge of the chat, so the workspace is read
+  // until it names it. An orchestrator's chat keeps reading: its spawn checkpoint and its pinned
+  // questions are orchestration state the host folds into the workspace. No other chat has anything
+  // more to learn from it.
+  const { snapshot: workspace } = useWorkspace(summary === null || summary.orchestrator ? host : null, {
+    onUnauthorized
+  })
   useEffect(() => {
-    if (summary) return
-    let cancelled = false
-    void fetchWorkspace(host).then((result) => {
-      if (cancelled) return
-      if (!result.ok) {
-        if (result.kind === 'unauthorized') onUnauthorized()
-        return
-      }
-      setSummary(result.value.chats.find((chat) => chat.id === chatId) ?? null)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [summary, host, chatId, onUnauthorized])
-
-  // The spawn checkpoint is orchestration state the host folds into each workspace read, so an
-  // orchestrator's chat keeps reading it; no other chat has anything to learn from the poll.
-  const isOrchestrator = summary?.orchestrator === true
-  useEffect(() => {
-    if (!isOrchestrator) return
-    const controller = new AbortController()
-    const refresh = (): void => {
-      void fetchWorkspace(host, controller.signal).then((result) => {
-        if (!result.ok) return
-        const fresh = result.value.chats.find((chat) => chat.id === chatId)
-        if (fresh) setSummary(fresh)
-      })
-    }
-    const timer = setInterval(refresh, WORKSPACE_POLL_MS)
-    return () => {
-      clearInterval(timer)
-      controller.abort()
-    }
-  }, [isOrchestrator, host, chatId])
+    const fresh = workspace?.chats.find((chat) => chat.id === chatId)
+    if (fresh) setSummary(fresh)
+  }, [workspace, chatId])
 
   // Closing asks first, and an orchestrator's ask names the ticket worktrees it would leave behind -
   // read fresh from the workspace at the tap, since the list may have changed since it was opened.

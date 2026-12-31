@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { keptAsStale, type AgentProvider, type ProviderUsageReport } from '../../src/shared/agent'
 import { PROVIDER_USAGE_POLL_MS } from '../../src/shared/remote-usage'
+import { onReturn } from './foreground'
 import { fetchProviderUsage } from './remote-client'
 import type { SavedHost } from './hosts'
 
@@ -62,7 +63,10 @@ export function useProviderUsage(host: SavedHost | null): ProviderUsageReport {
 
     void poll()
     const timer = window.setInterval(() => void poll(), PROVIDER_USAGE_POLL_MS)
+    // The timer stood still while the phone slept, so a return does not wait out the rest of it.
+    const stopWatchingReturns = onReturn(() => void poll())
     return () => {
+      stopWatchingReturns()
       cancelled = true
       controller.abort()
       window.clearInterval(timer)

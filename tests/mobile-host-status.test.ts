@@ -3,6 +3,8 @@ import { describe, test } from 'vitest'
 import {
   appliedHostProbe,
   effectiveHostStatus,
+  forgottenHostStatuses,
+  hostHeardSince,
   hostProbeDelayMs,
   hostStatus,
   HOST_PROBE_INTERVAL_MS,
@@ -150,5 +152,22 @@ describe('what a saved host is shown as', () => {
   test('a paired host is shown as whatever was last observed', () => {
     const offline = appliedHostProbe({}, 'a', { ok: false, message: 'ECONNREFUSED' }, 1)
     assert.equal(effectiveHostStatus(host('a'), offline), offline.a)
+  })
+})
+
+describe('what a phone that was away still knows', () => {
+  test('nothing about reachability, and no backoff - but a refused token stays refused', () => {
+    let statuses = appliedHostProbe({}, 'a', { ok: false, message: 'ECONNREFUSED' }, 1)
+    statuses = appliedHostProbe(statuses, 'b', { ok: false, unauthorized: true }, 1)
+    const forgotten = forgottenHostStatuses(statuses)
+    assert.deepEqual(forgotten.a, UNKNOWN_HOST_STATUS)
+    assert.equal(forgotten.b!.reachability, 'unpaired')
+  })
+
+  test('a host heard from after a probe began outranks that probe failing', () => {
+    const heard = hostStatus(notedHostOutcome({}, 'a', { ok: true }, 10), 'a')
+    assert.equal(hostHeardSince(heard, 9), true)
+    assert.equal(hostHeardSince(heard, 10), false)
+    assert.equal(hostHeardSince(UNKNOWN_HOST_STATUS, 0), false)
   })
 })

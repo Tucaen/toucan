@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
-import { reconnectDelayMs } from '../mobile/src/chat-connection'
 import type { SavedHost } from '../mobile/src/hosts'
+import { reconnectDelayMs } from '../mobile/src/live-socket'
 import { useChatConnection } from '../mobile/src/use-chat-connection'
 import type { RemoteWorkspaceSnapshot } from '../src/shared/remote-access'
 

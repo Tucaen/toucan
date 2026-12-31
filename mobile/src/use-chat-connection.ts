@@ -11,8 +11,11 @@ import {
   activityBodyFailed,
   answerFailed,
   applyServerFrame,
+  awaitingVerdict,
   commandAccepted,
   chatGone,
+  connectionChecking,
+  connectionConfirmed,
   connectionLost,
   draftChanged,
   historyFailed,
@@ -24,7 +27,6 @@ import {
   plannedModelChange,
   plannedSend,
   readReportKey,
-  reconnectDelayMs,
   restoredChatConnectionState,
   sendFailed,
   withActivityBody,
@@ -35,6 +37,7 @@ import {
   type ChatConnectionState
 } from './chat-connection'
 import { hostSocketUrl, type SavedHost } from './hosts'
+import { openLiveSocket, type LiveSocket } from './live-socket'
 import { newLocalId } from './local-id'
 import { fetchWorkspace, rememberDraft, storedDraft, storedDraftCommand } from './remote-client'
 
@@ -49,10 +52,12 @@ import { fetchWorkspace, rememberDraft, storedDraft, storedDraftCommand } from '
  * does refuse `ws:` from an HTTPS page, which surfaces here as an ordinary failure to connect and
  * is named for what it is by `hostBlockedByPageScheme` where the reader can act on it.
  *
- * A closed socket is ambiguous on purpose - the browser will not say whether the handshake was
- * refused with 401, refused with 404, or the network blinked - so every drop is classified through
- * one authenticated HTTP probe: a revoked token unpaired this host, a chat the desktop no longer
- * lists is gone, and anything else is a blip worth rejoining after a bounded backoff.
+ * Keeping the socket alive - noticing a dead one, rejoining, pacing - is `live-socket.ts`'s. A lost
+ * one is ambiguous on purpose - the browser will not say whether the handshake was refused with 401,
+ * refused with 404, or the network blinked - so every loss is classified through one authenticated
+ * HTTP probe: a revoked token unpaired this host, a chat the desktop no longer lists is gone, and
+ * anything else is a blip. The rejoin never waits for that probe: right after a phone wakes, the
+ * probe is the slower of the two.
  */
 export interface ChatConnection extends ChatConnectionState {
   onDraftChange(draft: string): void
@@ -98,9 +103,9 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
   )
   const unauthorized = useRef(onUnauthorized)
   unauthorized.current = onUnauthorized
-  // The live socket, readable by the send path. A send is only ever attempted on the socket that
-  // is open right now; a superseded one is never written to.
-  const live = useRef<WebSocket | null>(null)
+  // The connection, readable by the send path. It only ever writes to the socket that is open right
+  // now; a superseded one is never written to.
+  const live = useRef<LiveSocket | null>(null)
   // The send path reads state outside a render, and it must read the newest committed one.
   const stateRef = useRef(state)
   stateRef.current = state
@@ -112,60 +117,58 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
     setState(restoredChatConnectionState(storedDraft(host.id, chatId), storedDraftCommand(host.id, chatId)))
     reportedRead.current = null
     let disposed = false
-    let socket: WebSocket | null = null
-    let timer: number | undefined
-    let attempt = 0
+    let frames = 0
+    let classifying = false
 
-    const classifyThenRetry = async (): Promise<void> => {
+    const classifyLoss = async (): Promise<void> => {
+      if (classifying) return
+      classifying = true
+      const before = frames
       const workspace = await fetchWorkspace(host)
+      classifying = false
       if (disposed) return
       if (!workspace.ok) {
+        // An unreachable host teaches nothing until it is back; the rejoin keeps trying meanwhile.
         if (workspace.kind === 'unauthorized') {
+          socket.close()
           unauthorized.current()
-          return
         }
-        // Host unreachable: nothing to learn until it is back; keep probing on the same schedule.
-      } else if (workspace.value.updatedAt > 0 && !workspace.value.chats.some((chat) => chat.id === chatId)) {
+        return
+      }
+      // The rejoin landed while this was asked: the socket's own answer outranks the probe's.
+      if (frames !== before) return
+      if (workspace.value.updatedAt > 0 && !workspace.value.chats.some((chat) => chat.id === chatId)) {
         // The desktop has reported and this chat is not in it. Said out loud, but not terminal:
-        // a restarted desktop re-lists its chats moments later, so the probe keeps running and a
-        // successful rejoin's snapshot flips the state back to live. An `updatedAt` of zero means
+        // a restarted desktop re-lists its chats moments later, so the rejoin keeps running and a
+        // successful one's snapshot flips the state back to live. An `updatedAt` of zero means
         // the desktop has not reported *anything* yet - that is a restart window, not a closure.
         setState(chatGone)
       }
-      timer = window.setTimeout(connect, reconnectDelayMs(attempt))
-      attempt += 1
     }
 
-    const connect = (): void => {
-      if (disposed) return
-      const next = new WebSocket(hostSocketUrl(host.origin, remoteChatSocketPath(chatId)), [
-        REMOTE_CHAT_PROTOCOL,
-        remoteChatBearerProtocol(host.token)
-      ])
-      socket = next
-      next.onopen = () => {
-        attempt = 0
-        live.current = next
-      }
-      next.onmessage = (event) => {
-        if (!disposed) setState((current) => applyServerFrame(current, event.data, Date.now()))
-      }
-      next.onclose = () => {
-        // A superseded socket's close must not tear down its replacement's state.
-        if (disposed || socket !== next) return
-        socket = null
-        if (live.current === next) live.current = null
+    const socket = openLiveSocket({
+      open: () =>
+        new WebSocket(hostSocketUrl(host.origin, remoteChatSocketPath(chatId)), [
+          REMOTE_CHAT_PROTOCOL,
+          remoteChatBearerProtocol(host.token)
+        ]),
+      onFrame: (data) => {
+        frames += 1
+        setState((current) => applyServerFrame(current, data, Date.now()))
+      },
+      onChecking: () => setState(connectionChecking),
+      onConfirmed: () => setState(connectionConfirmed),
+      onLost: () => {
         setState(connectionLost)
-        void classifyThenRetry()
-      }
-    }
-
-    connect()
+        void classifyLoss()
+      },
+      awaitingVerdict: () => awaitingVerdict(stateRef.current)
+    })
+    live.current = socket
     return () => {
       disposed = true
       live.current = null
-      window.clearTimeout(timer)
-      socket?.close()
+      socket.close()
     }
     // Re-addressing or re-pairing the host is a different connection, so it tears this one down and
     // starts over rather than leaving a socket authorized by a token that is gone. The three fields
@@ -340,12 +343,6 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
 }
 
 /** True only if the frame actually went out; a closed or throwing socket is a failed send. */
-function writeToSocket(socket: WebSocket | null, message: RemoteChatClientMessage): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false
-  try {
-    socket.send(JSON.stringify(message))
-    return true
-  } catch {
-    return false
-  }
+function writeToSocket(socket: LiveSocket | null, message: RemoteChatClientMessage): boolean {
+  return socket?.send(message) ?? false
 }

@@ -76,10 +76,10 @@ export function appliedHostProbe(statuses: HostStatuses, id: string, probe: Host
 }
 
 /**
- * Folds in a verdict some *other* request already produced - the chat list's workspace poll, which
+ * Folds in a verdict some *other* request already produced - the chat list's live workspace, which
  * hits the selected host far more often than any heartbeat would.
  *
- * Identical except that it leaves `attempt` alone, and that is the whole point: a 3-second poll
+ * Identical except that it leaves `attempt` alone, and that is the whole point: traffic every few seconds
  * feeding the retry count would drive the backoff to its ceiling within seconds of an outage and
  * pace the schedule off traffic that has nothing to do with it. The reachability is worth having
  * immediately; the retry count belongs to the schedule that reads it.
@@ -102,6 +102,29 @@ function foldProbe(statuses: HostStatuses, id: string, probe: HostProbe, now: nu
           checkedAt: now
         }
   return { ...statuses, [id]: next }
+}
+
+/**
+ * Every host is worth asking again: the phone was away, so what was known about them is old. The
+ * retry count goes with it - a backoff earned before the absence says nothing about the network now.
+ * A host that refused its token stays refused; only a new token changes that.
+ */
+export function forgottenHostStatuses(statuses: HostStatuses): HostStatuses {
+  return Object.fromEntries(
+    Object.entries(statuses).map(([id, status]) => [
+      id,
+      status.reachability === 'unpaired' ? status : { ...UNKNOWN_HOST_STATUS }
+    ])
+  )
+}
+
+/**
+ * Whether another request has shown this host to be up since `since`. The live chat list hears from
+ * the selected host on a connection of its own, so a probe that failed on a dead pooled one must not
+ * call that host offline.
+ */
+export function hostHeardSince(status: HostStatus, since: number): boolean {
+  return status.reachability === 'online' && status.checkedAt > since
 }
 
 /** A host with no token has nothing to check: it is in re-pairing until one is pasted. */

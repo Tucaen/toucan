@@ -704,12 +704,22 @@ export function chatGone(state: ChatConnectionState): ChatConnectionState {
 }
 
 /**
- * Rejoin pacing: quick first retries for the blips (a locked phone, a switched network), bounded
- * so a host that is genuinely down is probed every few seconds rather than hammered or abandoned.
+ * The socket is being asked whether it is still there (the phone just came back). What is on screen
+ * may be old, so it is not presented as live, but nothing has been lost: a send or an answer on the
+ * wire keeps waiting for its verdict.
  */
-export function reconnectDelayMs(attempt: number): number {
-  const bounded = Math.min(Math.max(attempt, 0), 4)
-  return Math.min(500 * 2 ** bounded, 8_000)
+export function connectionChecking(state: ChatConnectionState): ChatConnectionState {
+  return state.phase === 'live' ? { ...state, phase: 'reconnecting' } : state
+}
+
+/** It answered, so every frame sent before the question has been folded: the transcript is live. */
+export function connectionConfirmed(state: ChatConnectionState): ChatConnectionState {
+  return state.phase === 'reconnecting' && state.transcript ? { ...state, phase: 'live' } : state
+}
+
+/** Whether something sent still waits for the host's verdict. */
+export function awaitingVerdict(state: ChatConnectionState): boolean {
+  return state.send.status === 'sending' || state.answer.status === 'answering' || state.model.status === 'selecting'
 }
 
 export function draftChanged(state: ChatConnectionState, draft: string): ChatConnectionState {

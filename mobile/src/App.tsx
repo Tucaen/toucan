@@ -1,11 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { ProviderUsageReport } from '../../src/shared/agent'
-import {
-  EMPTY_REMOTE_WORKSPACE_SNAPSHOT,
-  type RemoteChatSummary,
-  type RemoteWorkspaceSnapshot
-} from '../../src/shared/remote-access'
+import { EMPTY_REMOTE_WORKSPACE_SNAPSHOT, type RemoteChatSummary } from '../../src/shared/remote-access'
 import {
   attentionLabel,
   chatNeedsApproval,
@@ -32,7 +28,7 @@ import { effectiveHostStatus, hostStatusLabel, type HostProbe, type HostStatuses
 import HostsScreen from './HostsScreen'
 import NewChatScreen from './NewChatScreen'
 import HistoryScreen from './HistoryScreen'
-import { WORKSPACE_POLL_MS, fetchWorkspace, verifyHost } from './remote-client'
+import { verifyHost } from './remote-client'
 import {
   chatPathname,
   chatQuestionsPathname,
@@ -44,6 +40,7 @@ import {
 } from './routes'
 import { useHostDirectory } from './use-host-directory'
 import { useProviderUsage } from './use-provider-usage'
+import { useWorkspace } from './use-workspace'
 import { describeProviderUsage, type ProviderUsageCard } from './provider-usage'
 
 /**
@@ -509,54 +506,18 @@ function ChatListScreen({
   onHistory(): void
   onProbe(id: string, probe: HostProbe): void
 }): JSX.Element {
-  const [snapshot, setSnapshot] = useState<RemoteWorkspaceSnapshot>(EMPTY_REMOTE_WORKSPACE_SNAPSHOT)
-  const unauthorized = useRef(onUnauthorized)
-  unauthorized.current = onUnauthorized
-  const probe = useRef(onProbe)
-  probe.current = onProbe
-
-  useEffect(() => {
-    let cancelled = false
-    const controller = new AbortController()
-
-    const poll = async (): Promise<void> => {
-      const result = await fetchWorkspace(host, controller.signal)
-      if (cancelled) return
-      if (result.ok) {
-        setSnapshot(result.value)
-        probe.current(host.id, { ok: true })
-        return
-      }
-      if (result.kind === 'unauthorized') {
-        // Reported before unpairing: the host is up, and the switcher has to say that rather than
-        // leave it looking offline behind the re-pair screen.
-        probe.current(host.id, { ok: false, unauthorized: true })
-        unauthorized.current()
-        return
-      }
-      // The poll keeps running. A host that went away is an offline *host*, not a broken app: the
-      // last snapshot stays on screen as explicitly stale and the switcher is still one tap away.
-      probe.current(host.id, { ok: false, message: result.message })
-    }
-
-    void poll()
-    const timer = window.setInterval(() => void poll(), WORKSPACE_POLL_MS)
-    return () => {
-      cancelled = true
-      controller.abort()
-      window.clearInterval(timer)
-    }
-  }, [host])
+  const { snapshot: reported, current } = useWorkspace(host, { onUnauthorized, onProbe })
+  const snapshot = reported ?? EMPTY_REMOTE_WORKSPACE_SNAPSHOT
 
   const groups = useMemo(() => groupChatsByProject(snapshot), [snapshot])
   const summary = useMemo(() => countActiveChats(snapshot), [snapshot])
   const usageCards = useMemo(() => describeProviderUsage(usage), [usage])
-  const awaiting = isAwaitingDesktop(snapshot)
+  const awaiting = current && isAwaitingDesktop(snapshot)
   const status = effectiveHostStatus(host, statuses)
   const offline = status.reachability === 'offline'
   // Whether the counts describe the present. They do not while the host is unreachable or has not
   // reported, and one derivation says so once rather than five chips each re-deciding it.
-  const counted = !offline && !awaiting
+  const counted = current && !offline && !awaiting
   const blocked = hostBlockedByPageScheme(host.origin, window.location.protocol)
 
   return (
@@ -578,6 +539,8 @@ function ChatListScreen({
           {/* An unreachable host outranks every count, and so does a desktop that has not reported:
               in both cases the counts below would be a memory presented as the present. */}
           {offline && <span className="summary-chip stale">Host offline — reconnecting…</span>}
+          {/* Neither is an answer from before the phone was away: old until the host confirms it. */}
+          {!offline && !current && <span className="summary-chip stale">{reported ? 'Updating…' : 'Connecting…'}</span>}
           {!offline && awaiting && <span className="summary-chip stale">Waiting for the desktop</span>}
           {/* Stalled first: a chat nobody can advance outranks a count of things still moving. */}
           {counted && summary.approvals > 0 && (
@@ -618,13 +581,13 @@ function ChatListScreen({
       </button>
 
       {/* "Nothing is open" and "the desktop has not reported yet" must not read the same. */}
-      {groups.length === 0 && !offline && !awaiting && (
+      {groups.length === 0 && counted && (
         <p className="empty">No agent chats are open on the desktop. Terminals are not shown here.</p>
       )}
       {awaiting && !offline && <p className="empty">Paired. Waiting for this desktop to report what it has open.</p>}
 
       {groups.map((group) => (
-        <section className="project" key={group.project.id}>
+        <section className="project" key={group.project.id} data-stale={!counted || undefined}>
           <h2>
             <span className="project-dot" style={{ background: group.project.color }} />
             {group.project.name}

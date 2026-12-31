@@ -33,7 +33,6 @@ import {
   plannedModelChange,
   plannedSend,
   readReportKey,
-  reconnectDelayMs,
   restoredChatConnectionState,
   sendBlockedReason,
   sendWillQueue,
@@ -44,6 +43,7 @@ import {
   withSend,
   type ChatConnectionState
 } from '../mobile/src/chat-connection'
+import { reconnectDelayMs } from '../mobile/src/live-socket'
 import { MODEL_CHANGE_WHILE_BUSY, type AgentDecisionRequest, type AgentEvent } from '../src/shared/agent'
 import { foldAgentEvent, initialAgentTranscriptState, type AgentTranscriptState } from '../src/shared/agent-transcript'
 import { promptTextProblem, REMOTE_CHAT_ACTIVITY_ID_LIMIT, REMOTE_CHAT_PROMPT_LIMIT } from '../src/shared/remote-chat'

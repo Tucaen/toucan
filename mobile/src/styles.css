@@ -653,6 +653,7 @@ body {
   flex: 1;
 }
 
+.project[data-stale],
 .transcript[data-stale] {
   opacity: 0.6;
 }

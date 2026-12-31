@@ -1,5 +1,6 @@
 import { parseAgentModelCatalogue, type AgentModelCatalogue } from '../../src/shared/agent-model-catalogue'
 import type { RemoteWorkspaceSnapshot } from '../../src/shared/remote-access'
+import { parseRemoteWorkspaceSnapshot } from '../../src/shared/remote-live-socket'
 import type { ProviderUsageReport } from '../../src/shared/agent'
 import type { AppUpdateSnapshot } from '../../src/shared/app-update'
 import {
@@ -221,8 +222,33 @@ async function send(path: string, host: HostEndpoint, init: RequestInit = {}): P
   }
 }
 
-async function request(path: string, host: HostEndpoint, signal?: AbortSignal): Promise<RemoteResult<Response>> {
-  const result = await send(path, host, signal ? { signal } : {})
+/**
+ * How long a read may take. A request handed to a connection that died with the phone's sleep is
+ * otherwise never answered and never fails, and the caller waits on it for minutes.
+ */
+const READ_DEADLINE_MS = 8_000
+/** A usage reading may start a provider CLI on the desktop first. */
+const USAGE_DEADLINE_MS = 45_000
+
+/** Aborts with `signal`, or once `ms` have passed - the body included, not only the headers. */
+function withDeadline(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const deadline = AbortSignal.timeout(ms)
+  if (!signal) return deadline
+  const either = new AbortController()
+  for (const source of [signal, deadline]) {
+    if (source.aborted) either.abort(source.reason)
+    else source.addEventListener('abort', () => either.abort(source.reason), { once: true })
+  }
+  return either.signal
+}
+
+async function request(
+  path: string,
+  host: HostEndpoint,
+  signal?: AbortSignal,
+  deadlineMs = READ_DEADLINE_MS
+): Promise<RemoteResult<Response>> {
+  const result = await send(path, host, { signal: withDeadline(signal, deadlineMs) })
   if (!result.ok) return result
   if (!result.value.ok) return { ok: false, kind: 'unreachable', message: `Host replied ${result.value.status}` }
   return result
@@ -246,7 +272,8 @@ export async function fetchWorkspace(
   const result = await request('/api/workspace', host, signal)
   if (!result.ok) return result
   try {
-    return { ok: true, value: (await result.value.json()) as RemoteWorkspaceSnapshot }
+    const workspace = parseRemoteWorkspaceSnapshot(await result.value.json())
+    return workspace ? { ok: true, value: workspace } : { ok: false, kind: 'unreachable', message: 'Unreadable reply' }
   } catch (error) {
     return { ok: false, kind: 'unreachable', message: error instanceof Error ? error.message : 'Unreadable reply' }
   }
@@ -359,7 +386,7 @@ export async function fetchProviderUsage(
   host: HostEndpoint,
   signal?: AbortSignal
 ): Promise<RemoteResult<ProviderUsageReport>> {
-  const result = await request('/api/usage', host, signal)
+  const result = await request('/api/usage', host, signal, USAGE_DEADLINE_MS)
   if (!result.ok) return result
   try {
     return { ok: true, value: parseProviderUsageReport(await result.value.json()) ?? {} }
@@ -612,8 +639,7 @@ async function readJsonBody(response: Response): Promise<{ chatId?: unknown; err
 }
 
 /**
- * How often the list refreshes. Live push arrives with the chat view; until then this is the
- * whole liveness story, so it is fast enough to watch a turn start and finish without being a
- * meaningful drain on either device.
+ * How often the workspace is read while its live socket is not delivering (`use-workspace.ts`):
+ * during a reconnect, and for good against a host too old to have one.
  */
 export const WORKSPACE_POLL_MS = 3_000
