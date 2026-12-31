@@ -48,8 +48,8 @@ export function sidebarStatus(
   // An orchestrator parked on pinned questions or the spawn checkpoint waits on the human exactly
   // like a session with a pending prompt, even though its own turn is over.
   if (orchestrationWaiting) return 'attention'
-  // A dormant node has no live approval or auth state left, so the record is the only thing that
-  // still knows the session was blocked - reading it back as a mere 'result' would understate it.
+  // A blocking record can outlast the live state by a render before it is retired - reading it back
+  // as a mere 'result' would understate it.
   if (unreadKind === 'approval' || unreadKind === 'auth' || unreadKind === 'failure') return 'attention'
   if (unreadKind) return 'result'
   return status === 'ready' && backgroundTasks > 0 ? 'background' : 'idle'
@@ -117,9 +117,11 @@ export function trackTurnResult(
 }
 
 /**
- * A request the session is parked on is its own condition: the ACP request id is the key, so the
- * same request seen twice is one record, and answering it retires that record rather than
- * marking it read. A tool permission and a structured question set are one condition here, not
+ * A request the session is parked on is its own condition: the request id main minted is the key, so
+ * the same request seen twice is one record, and answering it retires that record rather than
+ * marking it read. With nothing pending, *every* approval record on the node is retired, not only
+ * the one this mount raised: records are persisted while a request dies with its session, so one
+ * still open when Toucan quit is a record no later event will ever name. A tool permission and a structured question set are one condition here, not
  * two - both are the agent waiting on an answer, and a chat stalled on either has to be findable
  * from a list (the phone's "needs approval" badge reads exactly this record).
  */
@@ -128,22 +130,21 @@ export function pendingRequestActions(
   request: { id: string; title?: string } | null,
   identity: ReportingIdentity
 ): AttentionAction[] {
+  if (!request) return [{ type: 'resolve', nodeId: identity.nodeId, kind: 'approval' }]
   const actions: AttentionAction[] = []
-  if (previousRequestId && previousRequestId !== (request?.id ?? null)) {
+  if (previousRequestId && previousRequestId !== request.id) {
     actions.push({ type: 'resolve', nodeId: identity.nodeId, kind: 'approval', key: previousRequestId })
   }
-  if (request) {
-    actions.push({
-      type: 'raise',
-      signal: {
-        nodeId: identity.nodeId,
-        kind: 'approval',
-        key: request.id,
-        sourceId: identity.sourceId,
-        summary: request.title ?? `${identity.label} needs approval`
-      }
-    })
-  }
+  actions.push({
+    type: 'raise',
+    signal: {
+      nodeId: identity.nodeId,
+      kind: 'approval',
+      key: request.id,
+      sourceId: identity.sourceId,
+      summary: request.title ?? `${identity.label} needs approval`
+    }
+  })
   return actions
 }
 

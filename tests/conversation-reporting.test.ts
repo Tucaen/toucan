@@ -248,11 +248,11 @@ describe('pendingRequestActions', () => {
     assert.equal(raiseSignal(actions[1]).key, 'req-2')
   })
 
-  it('only resolves when the request went away', () => {
-    assert.deepEqual(pendingRequestActions('req-1', null, identity), [
-      { type: 'resolve', nodeId: 'node-1', kind: 'approval', key: 'req-1' }
-    ])
-    assert.deepEqual(pendingRequestActions(null, null, identity), [])
+  it('retires every approval record once nothing is pending, whoever raised it', () => {
+    const resolveAll = [{ type: 'resolve', nodeId: 'node-1', kind: 'approval' }]
+    assert.deepEqual(pendingRequestActions('req-1', null, identity), resolveAll)
+    // A fresh mount raised nothing itself, but a record saved before a restart may still stand.
+    assert.deepEqual(pendingRequestActions(null, null, identity), resolveAll)
   })
 
   it('re-reports the same standing request without resolving it', () => {

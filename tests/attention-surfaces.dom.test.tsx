@@ -18,7 +18,9 @@ import {
   unreadAttentionByNode,
   type AttentionState
 } from '../src/shared/attention'
+import { deriveRemoteWorkspaceProjection } from '../src/shared/remote-access'
 import type { WorkspaceState } from '../src/shared/workspace'
+import { countActiveChats } from '../mobile/src/chat-list'
 import { createMockAgentApi, type MockAgentApi } from './dom/agent-api-mock'
 
 const NODE_ID = 'claude-node'
@@ -28,13 +30,13 @@ const NODE_ID = 'claude-node'
  * loop is the point: these tests are about the wiring producing signals the durable model can
  * actually deduplicate and clear, not about a spy being called.
  */
-function createAttentionWorkspace(): {
+function createAttentionWorkspace(saved: AttentionState = []): {
   state(): AttentionState
   onAttention: (action: NodeAttentionAction) => void
   clock: { now: number }
 } {
   const clock = { now: 1_700_000_000_000 }
-  let state: AttentionState = []
+  let state = saved
   return {
     clock,
     state: () => state,
@@ -76,8 +78,8 @@ function chatNode(
   return node
 }
 
-function renderChat(node: TerminalCanvasNode, { selected, unread }: { selected: boolean; unread: number }) {
-  return render(
+function chatElement(node: TerminalCanvasNode, { selected, unread }: { selected: boolean; unread: number }) {
+  return (
     <ReactFlowProvider>
       <ChatNode
         id={node.id}
@@ -97,6 +99,10 @@ function renderChat(node: TerminalCanvasNode, { selected, unread }: { selected: 
       />
     </ReactFlowProvider>
   )
+}
+
+function renderChat(node: TerminalCanvasNode, view: { selected: boolean; unread: number }) {
+  return render(chatElement(node, view))
 }
 
 let mock: MockAgentApi
@@ -535,5 +541,97 @@ describe('what reading a node does not clear', () => {
 
     await waitFor(() => expect(countUnreadAttention(workspace.state())).toBe(1))
     expect(workspace.state()[0].kind).toBe('auth')
+  })
+})
+
+/** How many chats the phone's list badges "Needs approval", read through the projection it is served. */
+function phoneApprovals(attention: AttentionState): number {
+  const projection = deriveRemoteWorkspaceProjection(
+    {
+      projects: [{ id: 'project-1', name: 'Toucan', path: '/project', color: '#71a9ff' }],
+      nodes: [
+        {
+          id: NODE_ID,
+          kind: 'claude',
+          label: 'Claude 1',
+          projectId: 'project-1',
+          position: { x: 0, y: 0 },
+          width: 640,
+          height: 480
+        }
+      ],
+      attention
+    },
+    { [NODE_ID]: 'idle' }
+  )
+  return countActiveChats({ ...projection, updatedAt: 1 }).approvals
+}
+
+describe('a prompt that ended without being answered here', () => {
+  const question = (id: string) => ({
+    type: 'decision_request' as const,
+    request: {
+      id,
+      message: 'Please answer the following questions.',
+      questions: [
+        {
+          id: 'scope',
+          title: 'Scope',
+          question: 'Read-only first?',
+          options: [{ value: 'Read-only', label: 'Read-only' }],
+          input: 'select' as const,
+          multiSelect: false
+        }
+      ]
+    }
+  })
+
+  /** What the workspace saved while the question stood: Toucan quit before anyone answered it. */
+  async function savedWithOpenQuestion(): Promise<AttentionState> {
+    const workspace = createAttentionWorkspace()
+    const view = renderChat(chatNode(baseCallbacks(workspace.onAttention)), { selected: false, unread: 0 })
+    await settle()
+    await act(async () => mock.emit(NODE_ID, question('before-restart')))
+    expect(phoneApprovals(workspace.state())).toBe(1)
+    view.unmount()
+    return workspace.state()
+  }
+
+  test('a question still open when Toucan quit does not badge the relaunched session for good', async () => {
+    const saved = await savedWithOpenQuestion()
+    const workspace = createAttentionWorkspace(saved)
+    renderChat(chatNode(baseCallbacks(workspace.onAttention)), { selected: false, unread: 1 })
+    await settle()
+    await finishTurn('The question is gone; carrying on.')
+
+    expect(phoneApprovals(workspace.state())).toBe(0)
+    expect(workspace.state().map((item) => item.kind)).toEqual(['result'])
+  })
+
+  test('a relaunched session that asks again is badged for the new question only while it stands', async () => {
+    const saved = await savedWithOpenQuestion()
+    const workspace = createAttentionWorkspace(saved)
+    renderChat(chatNode(baseCallbacks(workspace.onAttention)), { selected: false, unread: 1 })
+    await settle()
+
+    await act(async () => mock.emit(NODE_ID, question('after-restart')))
+    expect(phoneApprovals(workspace.state())).toBe(1)
+    expect(workspace.state().map((item) => item.key)).toEqual(['after-restart'])
+
+    await act(async () => mock.emit(NODE_ID, { type: 'decision_resolved', requestId: 'after-restart' }))
+    expect(phoneApprovals(workspace.state())).toBe(0)
+  })
+
+  test('a session suspended by its orchestrator with a question open is not badged', async () => {
+    const workspace = createAttentionWorkspace()
+    const node = chatNode(baseCallbacks(workspace.onAttention))
+    const view = renderChat(node, { selected: false, unread: 0 })
+    await settle()
+    await act(async () => mock.emit(NODE_ID, question('open')))
+    expect(phoneApprovals(workspace.state())).toBe(1)
+
+    view.rerender(chatElement({ ...node, data: { ...node.data, dormant: true } }, { selected: false, unread: 1 }))
+    await settle()
+    expect(phoneApprovals(workspace.state())).toBe(0)
   })
 })

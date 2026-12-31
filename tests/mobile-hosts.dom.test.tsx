@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import App from '../mobile/src/App'
 import { HOST_PROBE_INTERVAL_MS, HOST_RETRY_CEILING_MS } from '../mobile/src/host-status'
-import { storedHostDirectory } from '../mobile/src/remote-client'
+import { storedHostDirectory, WORKSPACE_POLL_MS } from '../mobile/src/remote-client'
 import type { RemoteWorkspaceSnapshot } from '../src/shared/remote-access'
 
 /**
@@ -19,7 +19,7 @@ import type { RemoteWorkspaceSnapshot } from '../src/shared/remote-access'
 const WORK = 'http://work-pc:1789'
 const HOME = 'http://home-pc:1789'
 
-function snapshot(chatTitle: string): RemoteWorkspaceSnapshot {
+function snapshot(chatTitle: string, needsApproval = false): RemoteWorkspaceSnapshot {
   return {
     updatedAt: 1_000,
     projects: [{ id: 'toucan', name: 'Toucan', color: '#71a9ff' }],
@@ -30,13 +30,14 @@ function snapshot(chatTitle: string): RemoteWorkspaceSnapshot {
         title: chatTitle,
         projectId: 'toucan',
         status: 'idle',
-        unread: 0
+        unread: needsApproval ? 1 : 0,
+        ...(needsApproval ? { attention: 'approval' as const } : {})
       }
     ]
   }
 }
 
-type HostState = { token: string; title: string; up: boolean }
+type HostState = { token: string; title: string; up: boolean; needsApproval?: boolean }
 
 const hosts = new Map<string, HostState>()
 /** Every request, so "which host was asked, with which token" is assertable. */
@@ -57,7 +58,7 @@ function stubFetch(): void {
       if (token !== host.token) return Promise.resolve(new Response(null, { status: 401 }))
       if (parsed.pathname === '/api/pairing') return Promise.resolve(new Response(null, { status: 204 }))
       if (parsed.pathname === '/api/workspace') {
-        return Promise.resolve(new Response(JSON.stringify(snapshot(host.title)), { status: 200 }))
+        return Promise.resolve(new Response(JSON.stringify(snapshot(host.title, host.needsApproval)), { status: 200 }))
       }
       return Promise.resolve(new Response(null, { status: 404 }))
     })
@@ -164,6 +165,32 @@ describe('two hosts saved on one phone', () => {
     // are still on it.
     expect(screen.getByText('Fix the parser')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Work PC/ })).toBeTruthy()
+  })
+
+  test('a prompt that ended while the phone was cut off loses its badge once the phone is back', async () => {
+    const work = hosts.get(WORK)!
+    work.needsApproval = true
+    vi.useFakeTimers()
+    try {
+      saveHosts('h-work')
+      render(<App />)
+      await tick(0)
+      expect(screen.getByText('1 needs approval')).toBeTruthy()
+
+      work.up = false
+      await tick(WORKSPACE_POLL_MS)
+      work.needsApproval = false
+      await tick(WORKSPACE_POLL_MS)
+      // The last list stays readable while the host is away, stale badge included.
+      expect(screen.getAllByText('Needs approval').length).toBeGreaterThan(0)
+
+      work.up = true
+      await tick(WORKSPACE_POLL_MS)
+      expect(screen.queryByText(/needs approval/i)).toBeNull()
+      expect(screen.getByText('Idle')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('a revoked token flips only its own host into re-pairing', async () => {

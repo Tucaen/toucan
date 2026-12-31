@@ -138,8 +138,9 @@ export function useConversationReporting(options: ConversationReportingOptions):
   }, [identity, messages, reportAttention, selected, status])
 
   // A request the session is parked on - a tool permission or a structured question set - is one
-  // standing condition, keyed by the ACP request id (see pendingRequestActions).
-  const requestId = approval?.id ?? decisionRequest?.id ?? null
+  // standing condition, keyed by its request id (see pendingRequestActions). A node put to sleep
+  // keeps the transcript of the session it had, but that session and its request are gone.
+  const requestId = options.dormant ? null : (approval?.id ?? decisionRequest?.id ?? null)
   const requestTitle = approval?.title ?? decisionRequest?.message
   const previousRequestRef = useRef<string | null>(null)
   useEffect(() => {
