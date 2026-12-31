@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentDecisionResponseContent } from '../../src/shared/agent'
-import {
-  REMOTE_CHAT_PROTOCOL,
-  remoteChatBearerProtocol,
-  remoteChatSocketPath,
-  type RemoteChatClientMessage
-} from '../../src/shared/remote-chat'
+import { remoteChatSocketPath, type RemoteChatClientMessage } from '../../src/shared/remote-chat'
 import {
   activityBodyClosed,
   activityBodyFailed,
@@ -36,8 +31,8 @@ import {
   withSend,
   type ChatConnectionState
 } from './chat-connection'
-import { hostSocketUrl, type SavedHost } from './hosts'
-import { openLiveSocket, type LiveSocket } from './live-socket'
+import type { SavedHost } from './hosts'
+import { hostSocket, openLiveSocket, type LiveSocket } from './live-socket'
 import { newLocalId } from './local-id'
 import { fetchWorkspace, rememberDraft, storedDraft, storedDraftCommand } from './remote-client'
 
@@ -147,14 +142,13 @@ export function useChatConnection(host: SavedHost, chatId: string, onUnauthorize
     }
 
     const socket = openLiveSocket({
-      open: () =>
-        new WebSocket(hostSocketUrl(host.origin, remoteChatSocketPath(chatId)), [
-          REMOTE_CHAT_PROTOCOL,
-          remoteChatBearerProtocol(host.token)
-        ]),
-      onFrame: (data) => {
+      open: () => hostSocket(host, remoteChatSocketPath(chatId)),
+      onFrame: (data, questioned) => {
         frames += 1
-        setState((current) => applyServerFrame(current, data, Date.now()))
+        setState((current) => {
+          const next = applyServerFrame(current, data, Date.now())
+          return questioned ? connectionChecking(next) : next
+        })
       },
       onChecking: () => setState(connectionChecking),
       onConfirmed: () => setState(connectionConfirmed),

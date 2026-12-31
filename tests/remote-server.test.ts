@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -3077,6 +3078,9 @@ interface RawSocket {
   /** The next frame that `accept` recognizes; anything before it is dropped. */
   next<T>(accept: (raw: string) => T | null): Promise<T>
   send(frame: object): void
+  close(): void
+  pause(): void
+  resume(): void
   closed: Promise<number>
 }
 
@@ -3104,6 +3108,9 @@ async function openSocket(port: number, path: string, token: string): Promise<Ra
       }
     },
     send: (frame) => socket.send(JSON.stringify(frame)),
+    close: () => socket.close(),
+    pause: () => socket.pause(),
+    resume: () => socket.resume(),
     closed
   }
 }
@@ -3164,6 +3171,52 @@ describe('the live chat list', () => {
       const workspace = parseRemoteWorkspaceFrame(raw)
       return workspace && workspace.chats[0]!.spawnCheckpoint === undefined ? workspace : null
     })
+  })
+
+  test('does not send what an orchestrator reported before the last list closed as the present', async () => {
+    let checkpoint: { used: number; budget: number } | undefined = { used: 20, budget: 20 }
+    const { server, store } = harness({
+      orchestration: { checkpoint: async () => checkpoint, continueSpawns: async () => ({ ok: true }) }
+    })
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(ORCHESTRATED_PROJECTION)
+    const port = server.state().boundPort!
+
+    const before = await openSocket(port, '/api/workspace', store.read().token)
+    assert.deepEqual((await before.next(parseRemoteWorkspaceFrame)).chats[0]!.spawnCheckpoint, checkpoint)
+    before.close()
+    await before.closed
+
+    checkpoint = undefined
+    const after = await openSocket(port, '/api/workspace', store.read().token)
+    assert.equal((await after.next(parseRemoteWorkspaceFrame)).chats[0]!.spawnCheckpoint, undefined)
+  })
+
+  test('owes a phone that stopped reading the present, not a backlog of the past', async () => {
+    const { server, store } = harness()
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(CHAT_PROJECTION)
+    const socket = await openSocket(server.state().boundPort!, '/api/workspace', store.read().token)
+    await socket.next(parseRemoteWorkspaceFrame)
+
+    // Incompressible, so a few frames fill every buffer between the host and a reader that paused.
+    const bulk = randomBytes(1_500_000).toString('base64')
+    socket.pause()
+    for (let round = 1; round <= 20; round += 1) {
+      server.publishWorkspace({
+        ...CHAT_PROJECTION,
+        chats: [{ ...CHAT_PROJECTION.chats[0]!, title: `${round}:${bulk}` }]
+      })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    socket.resume()
+
+    let received = 0
+    await socket.next((raw) => {
+      received += 1
+      return parseRemoteWorkspaceFrame(raw)?.chats[0]!.title.startsWith('20:') ? true : null
+    })
+    assert.ok(received < 20, `${received} of 20 changes were sent one by one`)
   })
 
   test('is behind the pairing token, and closes when that token is regenerated', async () => {

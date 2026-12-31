@@ -133,9 +133,12 @@ export default function ChatScreen({
   // until it names it. An orchestrator's chat keeps reading: its spawn checkpoint and its pinned
   // questions are orchestration state the host folds into the workspace. No other chat has anything
   // more to learn from it.
-  const { snapshot: workspace } = useWorkspace(summary === null || summary.orchestrator ? host : null, {
-    onUnauthorized
-  })
+  const { snapshot: workspace, current: workspaceCurrent } = useWorkspace(
+    summary === null || summary.orchestrator ? host : null,
+    {
+      onUnauthorized
+    }
+  )
   useEffect(() => {
     const fresh = workspace?.chats.find((chat) => chat.id === chatId)
     if (fresh) setSummary(fresh)
@@ -255,6 +258,7 @@ export default function ChatScreen({
         chatId={chatId}
         title={summary?.title ?? 'Orchestrator'}
         questions={openQuestions}
+        current={workspaceCurrent}
         onAnswer={(id) => {
           connection.onDraftChange(answerDraft(connection.draft, id))
           onCloseQuestions(chatId)
@@ -512,6 +516,7 @@ function QuestionsView({
   chatId,
   title,
   questions,
+  current,
   onAnswer,
   onClose,
   onUnauthorized
@@ -520,6 +525,8 @@ function QuestionsView({
   chatId: string
   title: string
   questions: OrchestrationOpenQuestion[]
+  /** Whether these are the questions open now; false while the phone is still finding out. */
+  current: boolean
   onAnswer(questionId: string): void
   onClose(): void
   onUnauthorized(): void
@@ -556,6 +563,11 @@ function QuestionsView({
           <span className="chat-status">{title}</span>
         </div>
       </header>
+      {!current && (
+        <p className="connection-banner stale" role="status">
+          Updating…
+        </p>
+      )}
       {!question ? (
         <p className="empty">No open questions.</p>
       ) : (

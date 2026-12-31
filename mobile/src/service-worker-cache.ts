@@ -21,30 +21,32 @@ export interface ServiceWorkerRuntime {
  *
  * First, not only: a phone that just woke often opens the app before its network or its tunnel is back,
  * and a request sent then does not fail, it hangs. So past `SHELL_DEADLINE_MS` the cached shell opens
- * instead - the page says for itself that it is still connecting - and the late reply only refreshes
- * the cache for the next open, through `keepAlive`.
+ * instead; the page says for itself that it is still connecting. The late reply is then dropped rather
+ * than cached: no page loads the bundle it names, so the next offline open would find a shell without one.
  *
  * The reply is cached only when it *is* a shell: a navigation to `/sw.js` or `/icon-192.png` is
  * still a navigation, and caching one under the shell's key is how the next offline open would
  * serve a PNG in place of the app. See `cacheableAsShell`.
  */
-export async function shellFirst(
-  runtime: ServiceWorkerRuntime,
-  request: Request,
-  keepAlive: (work: Promise<unknown>) => void = () => {}
-): Promise<Response> {
+export async function shellFirst(runtime: ServiceWorkerRuntime, request: Request): Promise<Response> {
+  let openedCached = false
   const network = (async () => {
     const response = await runtime.fetch(request)
-    if (cacheableAsShell(response)) {
+    if (!openedCached && cacheableAsShell(response)) {
       const cache = await runtime.caches.open(CLIENT_CACHE)
       await cache.put(PRECACHED_SHELL, response.clone())
     }
     return response
   })()
-  keepAlive(network.catch(() => undefined))
   try {
     const first = await Promise.race([network, deadline(SHELL_DEADLINE_MS)])
-    return first ?? (await openableShell(runtime)) ?? (await network)
+    if (first) return first
+    const cached = await openableShell(runtime)
+    if (!cached) return await network
+    openedCached = true
+    // Nobody waits for it any more, so its failure is nobody's news.
+    network.catch(() => undefined)
+    return cached
   } catch (error) {
     const cached = await runtime.caches.match(PRECACHED_SHELL)
     if (cached) return cached

@@ -155,8 +155,8 @@ export function attentionLabel(kind: AttentionKind): string {
  *
  * The age of the projection is deliberately *not* shown. `updatedAt` marks when the canvas last
  * changed, not when the phone last heard from the host, so an idle workspace would drift into
- * looking stale while the poll was in fact succeeding every few seconds. A poll that actually
- * fails surfaces its own error instead.
+ * looking stale while the connection was in fact fine. Whether what is shown is current is
+ * `use-workspace.ts`'s to say.
  */
 export function isAwaitingDesktop(snapshot: RemoteWorkspaceSnapshot): boolean {
   return snapshot.updatedAt === 0

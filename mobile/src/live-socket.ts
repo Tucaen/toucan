@@ -1,5 +1,7 @@
 import { parseRemotePong, type RemotePing } from '../../src/shared/remote-live-socket'
+import { REMOTE_CHAT_PROTOCOL, remoteChatBearerProtocol } from '../../src/shared/remote-chat'
 import { onReturn } from './foreground'
+import { hostSocketUrl, type HostEndpoint } from './hosts'
 import { newLocalId } from './local-id'
 
 /**
@@ -10,16 +12,20 @@ import { newLocalId } from './local-id'
  * moved between networks under a VPN, is left holding a socket that still reads as open: the browser
  * reports nothing until the operating system gives up, and shows the old state as live meanwhile. So
  * silence is questioned (`ping`, see `remote-live-socket.ts`) and an unanswered question replaces the
- * socket. Coming back to the app asks at once, and after a long absence does not ask at all - the
- * host has dropped such a socket by then, and a new one costs less than waiting to find out.
+ * socket. Coming back to the app asks at once, and after a long absence does not ask at all: by
+ * then the host has dropped a socket that went silent or is about to, and a new one costs less than
+ * waiting to find out.
  *
  * Every wait is bounded, and a slow link is given more time after each one that ran out, so a
  * connection that is merely slow is not replaced forever.
  */
 export interface LiveSocketOptions {
   open(): WebSocket
-  /** A frame that is not liveness traffic. */
-  onFrame(data: unknown): void
+  /**
+   * A frame that is not liveness traffic. While the socket is `questioned` after a return, it may be
+   * one that waited out the absence, so it says nothing about the present until `onConfirmed`.
+   */
+  onFrame(data: unknown, questioned: boolean): void
   /** The socket is being asked whether it is still there; what is on screen may be old. */
   onChecking(): void
   /** It answered: everything sent before the question has arrived, so what is on screen is current. */
@@ -29,9 +35,9 @@ export interface LiveSocketOptions {
   /** Any sign of life, for whoever tracks whether the host is reachable. */
   onHeard?(): void
   /**
-   * Whether something sent still waits for its verdict. Such a socket is always asked before it is
-   * replaced: if it is alive the verdict is coming, and giving it up would report a delivered message
-   * as unconfirmed.
+   * Whether something sent still waits for its verdict. A return never replaces such a socket
+   * unasked: if it is alive the verdict is coming, and giving it up would report a delivered message
+   * as unconfirmed. A host too old to be asked keeps it.
    */
   awaitingVerdict?(): boolean
 }
@@ -58,7 +64,7 @@ export const LIVE_SOCKET_ANSWER_MS = 4_000
  */
 export const LIVE_SOCKET_RETURN_ANSWER_MS = 2_000
 /**
- * Hidden for longer than this, a socket is replaced unasked: the host reaps silent ones after 30 s.
+ * Hidden for longer than this, a socket is replaced unasked: the host reaps silent ones within 30-60 s.
  * @internal exported for tests
  */
 export const LIVE_SOCKET_AWAY_MS = 30_000
@@ -85,6 +91,11 @@ export function reconnectDelayMs(attempt: number): number {
   return Math.min(500 * 2 ** bounded, 8_000)
 }
 
+/** A socket on this host, authorized the only way a browser can: the token rides in the protocol list. */
+export function hostSocket(host: HostEndpoint, path: string): WebSocket {
+  return new WebSocket(hostSocketUrl(host.origin, path), [REMOTE_CHAT_PROTOCOL, remoteChatBearerProtocol(host.token)])
+}
+
 export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
   let disposed = false
   let socket: WebSocket | null = null
@@ -94,7 +105,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
   let attempt = 0
   let answersPings = false
   /** The ping still unanswered, and whether anything else arrived since it was asked. */
-  let asked: { id: string; heardSince: boolean } | null = null
+  let asked: { id: string; heardSince: boolean; returning: boolean } | null = null
   /** Doubles with every question that ran out, so a slow link stops being mistaken for a dead one. */
   let patience = 1
   let retry: number | undefined
@@ -150,10 +161,16 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     }
   }
 
-  const ask = (answerMs: number): void => {
+  /** Too slow, not necessarily dead: the next wait is longer. */
+  const ranOut = (): void => {
+    patience = Math.min(patience * 2, 4)
+    gaveUp()
+  }
+
+  const ask = (answerMs: number, returning: boolean): void => {
     const ping: RemotePing = { type: 'ping', id: newLocalId() }
     window.clearTimeout(quiet)
-    asked = { id: ping.id, heardSince: false }
+    asked = { id: ping.id, heardSince: false, returning }
     awaitAnswer(answerMs)
     if (!write(ping)) gaveUp()
   }
@@ -167,8 +184,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
         awaitAnswer(answerMs)
         return
       }
-      patience = Math.min(patience * 2, 4)
-      gaveUp()
+      ranOut()
     }, answerMs * patience)
   }
 
@@ -178,7 +194,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     quiet = window.setTimeout(() => {
       // Nobody is looking; the return asks.
       if (document.visibilityState === 'hidden') listenForSilence()
-      else ask(LIVE_SOCKET_ANSWER_MS)
+      else ask(LIVE_SOCKET_ANSWER_MS, false)
     }, LIVE_SOCKET_QUIET_MS)
   }
 
@@ -191,12 +207,12 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
         patience = 1
         window.clearTimeout(deadline)
         options.onConfirmed()
-      }
+      } else if (asked) asked.heardSince = true
     } else {
       if (asked) asked.heardSince = true
       else window.clearTimeout(deadline)
       spoke = true
-      options.onFrame(data)
+      options.onFrame(data, asked?.returning ?? false)
     }
     options.onHeard?.()
     listenForSilence()
@@ -221,7 +237,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       opened = true
       attempt = 0
       window.clearTimeout(deadline)
-      deadline = window.setTimeout(gaveUp, FIRST_FRAME_MS)
+      deadline = window.setTimeout(ranOut, FIRST_FRAME_MS * patience)
     }
     next.onmessage = (event) => heard(event.data)
     next.onclose = closed
@@ -239,13 +255,16 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       connect()
       return
     }
-    const longGone = awayMs >= LIVE_SOCKET_AWAY_MS && !options.awaitingVerdict?.()
-    if (!answersPings || longGone) {
-      replace()
-      return
+    const owed = options.awaitingVerdict?.() ?? false
+    if (!answersPings || awayMs >= LIVE_SOCKET_AWAY_MS) {
+      if (!owed) {
+        replace()
+        return
+      }
+      if (!answersPings) return
     }
     options.onChecking()
-    ask(LIVE_SOCKET_RETURN_ANSWER_MS)
+    ask(owed ? LIVE_SOCKET_ANSWER_MS : LIVE_SOCKET_RETURN_ANSWER_MS, true)
   })
 
   connect()

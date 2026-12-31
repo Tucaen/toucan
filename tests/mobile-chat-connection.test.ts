@@ -14,6 +14,9 @@ import {
   chatGone,
   chatModels,
   composerHidden,
+  awaitingVerdict,
+  connectionChecking,
+  connectionConfirmed,
   connectionLost,
   currentModel,
   DISCONNECTED_WHILE_ANSWERING,
@@ -907,4 +910,21 @@ test('a body read while the call was running is flagged once the call has moved 
   )
   assert.equal(activityBodyStale(finished, 'c'), true)
   assert.equal(activityBodyStale(running, 'c'), false, 'a card that is not open is never stale')
+})
+
+test('a socket being questioned is not live, and keeps what it owes until it answers', () => {
+  const sending = beginSend(draftChanged(live(READY), 'ship it'), 'r1')
+  assert.equal(awaitingVerdict(sending), true)
+  const checking = connectionChecking(sending)
+  assert.equal(checking.phase, 'reconnecting')
+  assert.deepEqual(checking.send, sending.send)
+  assert.match(sendBlockedReason(checking) ?? '', /Not connected/)
+  assert.equal(connectionConfirmed(checking).phase, 'live')
+  assert.equal(awaitingVerdict(live(READY)), false)
+})
+
+test('an answer confirms nothing for a chat that never had a transcript', () => {
+  const joining = initialChatConnectionState()
+  assert.equal(connectionChecking(joining).phase, 'connecting')
+  assert.equal(connectionConfirmed(joining).phase, 'connecting')
 })

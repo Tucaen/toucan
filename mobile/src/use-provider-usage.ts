@@ -23,8 +23,8 @@ import type { SavedHost } from './hosts'
  *   through a failed *provider* read; a request that never reached the host at all has to be marked
  *   here, or an offline PC quietly presents a frozen number as the present. `keptAsStale` is the
  *   shared rule both sides of that boundary use.
- * - **It never unpairs anything.** A `401` here stops nothing but this reading: the workspace poll
- *   owns re-pairing, it runs twenty times more often, and a usage request racing it into the
+ * - **It never unpairs anything.** A `401` here stops nothing but this reading: the live
+ *   workspace owns re-pairing, it notices first, and a usage request racing it into the
  *   unauthorized path would only be a second route to a screen the reader is already on their way
  *   to.
  */

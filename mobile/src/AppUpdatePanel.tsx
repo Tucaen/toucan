@@ -31,7 +31,7 @@ export default function AppUpdatePanel({
   onUnauthorized
 }: {
   host: SavedHost
-  /** The workspace poll's verdict; no button is offered to a host that is not answering. */
+  /** The live workspace's verdict; no button is offered to a host that is not answering. */
   offline: boolean
   onUnauthorized(): void
 }): JSX.Element | null {
@@ -57,7 +57,7 @@ export default function AppUpdatePanel({
       if (result.ok) setSnapshot(result.value)
       const current = restartRef.current
       if (current.stage !== 'restarting') return
-      // A 401 is the workspace poll's to act on; here every failure is the host not answering yet.
+      // A 401 is the live workspace's to act on; here every failure is the host not answering yet.
       const next = followRestart(current, result.ok ? { ok: true, snapshot: result.value } : { ok: false }, Date.now())
       restartRef.current = next.restart
       setRestart(next.restart)

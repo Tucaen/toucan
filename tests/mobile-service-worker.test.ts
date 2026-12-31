@@ -177,18 +177,25 @@ describe('what a navigation is allowed to leave in the cache', () => {
 
 describe('opening the app while the network hangs', () => {
   const SHELL = '<!doctype html><script src="/assets/index-a1b2c3.js"></script>'
-  const hanging = (): Promise<Response> => new Promise(() => {})
 
   test('the cached shell opens after the deadline instead of a blank page', async () => {
     vi.useFakeTimers()
     try {
       const caches = fakeCaches()
       const cache = await caches.open(CLIENT_CACHE)
-      await cache.put(PRECACHED_SHELL, html(SHELL))
+      const shell = html(SHELL)
+      await cache.put(PRECACHED_SHELL, shell)
       await cache.put('/assets/index-a1b2c3.js', new Response('console.log(1)'))
-      const opened = shellFirst(runtime(caches, hanging), new Request(`${ORIGIN}/`))
+      let reply = (_response: Response): void => {}
+      const late = (): Promise<Response> => new Promise((resolve) => (reply = resolve))
+      const opened = shellFirst(runtime(caches, late), new Request(`${ORIGIN}/`))
       await vi.advanceTimersByTimeAsync(SHELL_DEADLINE_MS)
       assert.equal(await (await opened).text(), SHELL)
+
+      // Nothing loads the bundle a late shell names, so keeping it would leave the next open without one.
+      reply(html('<!doctype html><script src="/assets/index-newer.js"></script>'))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.equal(caches.entries.get(PRECACHED_SHELL), shell)
     } finally {
       vi.useRealTimers()
     }

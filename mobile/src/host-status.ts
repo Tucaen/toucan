@@ -9,7 +9,7 @@ import type { SavedHost } from './hosts'
  * surface reads - the switcher's dots, the header's indicator - rather than a failure the screen
  * currently rendering happens to be holding.
  *
- * The retry schedule lives here for the same reason it lives in `chat-connection.ts` for sockets:
+ * The retry schedule lives here for the same reason it lives in `live-socket.ts` for sockets:
  * it is a decision, not a timer. A host that just went offline is probed quickly (a locked phone
  * and a switched network both look like an outage for a second), then progressively more slowly,
  * bounded so a PC that is genuinely off is still noticed coming back within seconds rather than

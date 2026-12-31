@@ -232,7 +232,7 @@ export interface RemoteAccessServerOptions {
   addresses?: () => RemoteAccessAddress[]
   now?: () => number
   /**
-   * How often a live chat socket is pinged. Injectable for tests only; the default is the one a
+   * How often a live socket is pinged. Injectable for tests only; the default is the one a
    * phone is actually served with.
    */
   heartbeatMs?: number
@@ -356,6 +356,12 @@ const HEARTBEAT_MS = 30_000
  */
 const ORCHESTRATION_REFRESH_MS = 3_000
 
+/**
+ * How long the first list a phone is sent may wait for orchestration state. Normally that read takes
+ * a few milliseconds and spares the phone a list without its checkpoints; past this, statuses go out.
+ */
+const ORCHESTRATION_JOIN_WAIT_MS = 250
+
 const UNAUTHORIZED_BODY = JSON.stringify({ error: 'unauthorized' })
 
 export function createRemoteAccessServer(options: RemoteAccessServerOptions): RemoteAccessServer {
@@ -466,15 +472,19 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
 
   /** What each orchestrator last reported, so a live list can be sent without waiting on a read. */
   let orchestrationFolds: ReadonlyMap<string, OrchestrationFold> = new Map()
+  let orchestrationReads = 0
+  let newestOrchestrationRead = 0
 
   /**
    * Each orchestrator's spawn checkpoint and open pinned questions, read from main's own records
    * because the projection is the renderer's answer and neither is the canvas's to know. A failed
-   * read costs that chat its button or strip, never the whole workspace.
+   * read costs that chat its button or strip, never the whole workspace. What it found is remembered
+   * for the live lists, unless a read that started later has already answered.
    */
   const readOrchestrationFolds = async (): Promise<ReadonlyMap<string, OrchestrationFold>> => {
     const orchestration = options.orchestration
     if (!orchestration) return orchestrationFolds
+    const read = ++orchestrationReads
     const folds = await Promise.all(
       snapshot.chats
         .filter((chat) => chat.orchestrator)
@@ -492,8 +502,12 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
           ]
         })
     )
-    orchestrationFolds = new Map(folds)
-    return orchestrationFolds
+    const found = new Map(folds)
+    if (read > newestOrchestrationRead) {
+      newestOrchestrationRead = read
+      orchestrationFolds = found
+    }
+    return found
   }
 
   /** The published projection with that orchestration state folded in. */
@@ -1026,14 +1040,14 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
   }
 
   /**
-   * The live chat lists. Statuses are why a phone opens the list, so a frame never waits: it is sent
-   * from the published projection and the orchestration state already known, and state read later
-   * follows as another frame. One frame is in flight per phone - whatever changes meanwhile collapses
+   * The live chat lists. Statuses are why a phone opens the list, so a frame is sent from
+   * the published projection and the orchestration state already known, and state read later follows
+   * as another frame; only the first phone to join waits for that read, and only briefly. One frame is in flight per phone - whatever changes meanwhile collapses
    * into the next - so a slow or dead link is owed the present, never a backlog of the past.
    */
   const workspaceFeeds = new Map<WebSocket, { sent: string | null; sending: boolean }>()
   let orchestrationRefresh: ReturnType<typeof setInterval> | null = null
-  let refreshingOrchestrations = false
+  let refreshingOrchestrations: Promise<void> | null = null
 
   const pushWorkspace = (connection: WebSocket): void => {
     const feed = workspaceFeeds.get(connection)
@@ -1054,19 +1068,17 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
   }
 
   /** One read at a time: a record that hangs costs the lists its freshness, never their statuses. */
-  const refreshOrchestrations = async (): Promise<void> => {
-    if (refreshingOrchestrations || !options.orchestration) return
-    refreshingOrchestrations = true
-    try {
-      await readOrchestrationFolds()
-    } finally {
-      refreshingOrchestrations = false
-    }
-    pushWorkspaces()
+  const refreshOrchestrations = (): Promise<void> => {
+    refreshingOrchestrations ??= readOrchestrationFolds()
+      .then(pushWorkspaces)
+      .finally(() => (refreshingOrchestrations = null))
+    return refreshingOrchestrations
   }
 
   const attachWorkspaceSocket = (connection: WebSocket): void => {
-    workspaceFeeds.set(connection, { sent: null, sending: false })
+    const first = workspaceFeeds.size === 0
+    const feed = { sent: null, sending: false }
+    workspaceFeeds.set(connection, feed)
     adoptSocket(
       connection,
       () => {
@@ -1079,11 +1091,24 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
         orchestrationRefresh = null
       }
     )
-    pushWorkspace(connection)
+    if (!options.orchestration) {
+      pushWorkspace(connection)
+      sendPong(connection)
+      return
+    }
+    const refreshed = refreshOrchestrations()
+    if (first) {
+      // Nobody has kept this up to date since the last list closed, so it is not sent as the present.
+      orchestrationFolds = new Map()
+      feed.sending = true
+      const waited = new Promise<void>((resolve) => setTimeout(resolve, ORCHESTRATION_JOIN_WAIT_MS).unref?.())
+      void Promise.race([refreshed, waited]).then(() => {
+        feed.sending = false
+        pushWorkspace(connection)
+      })
+    } else pushWorkspace(connection)
     sendPong(connection)
-    void refreshOrchestrations()
-    if (orchestrationRefresh || !options.orchestration) return
-    orchestrationRefresh = setInterval(
+    orchestrationRefresh ??= setInterval(
       () => void refreshOrchestrations(),
       options.orchestrationRefreshMs ?? ORCHESTRATION_REFRESH_MS
     )

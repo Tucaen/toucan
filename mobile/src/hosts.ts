@@ -171,7 +171,7 @@ export function hostApiUrl(origin: string, path: string): string {
   return `${origin}${path}`
 }
 
-/** The chat socket's URL for a host. `ws` follows the host's own scheme, never the page's. */
+/** A live socket's URL on a host. `ws` follows the host's own scheme, never the page's. */
 export function hostSocketUrl(origin: string, path: string): string {
   return `${origin.replace(/^http/, 'ws')}${path}`
 }

@@ -12,7 +12,7 @@ export type RemoteContentEncoding = 'br' | 'gzip'
 /** Below this a frame costs more to compress than it saves, and one packet carries it anyway. */
 export const REMOTE_COMPRESSION_MIN_BYTES = 1024
 
-/** Same floor on the chat socket, so pings, verdicts and other small frames stay uncompressed. */
+/** Same floor on the live sockets, so pings, verdicts and other small frames stay uncompressed. */
 export const REMOTE_SOCKET_COMPRESSION_THRESHOLD = REMOTE_COMPRESSION_MIN_BYTES
 
 const COMPRESSIBLE = /^(?:text\/|application\/(?:json|javascript|manifest\+json)|image\/svg\+xml)/i

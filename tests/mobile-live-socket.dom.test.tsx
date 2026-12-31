@@ -82,6 +82,22 @@ describe('while the phone is being looked at', () => {
     assert.deepEqual(sockets()[0]!.sent, [])
   })
 
+  test('a first frame that needs longer than the wait gets longer on the next attempt', () => {
+    const open = (): void => {
+      sockets().at(-1)!.readyState = PhoneSocket.OPEN
+      sockets().at(-1)!.onopen?.()
+    }
+    open()
+    wait(15_000)
+    assert.equal(sockets().length, 2)
+    open()
+    wait(29_999)
+    assert.equal(sockets().length, 2)
+    sockets()[1]!.deliver(FRAME)
+    wait(60_000)
+    assert.equal(sockets().length, 2)
+  })
+
   test('a connection attempt that hangs is given up on, with more time for the next', () => {
     wait(connectDeadlineMs(0))
     assert.equal(sockets().length, 2)
@@ -131,6 +147,19 @@ describe('coming back to the app', () => {
     showPage()
     expect(seen.lost).not.toHaveBeenCalled()
     expect(seen.confirmed).toHaveBeenCalledTimes(1)
+  })
+
+  test('an older host that owes a verdict keeps its socket, since it cannot be asked', () => {
+    sockets()[0]!.join(FRAME, false)
+    verdictPending = true
+    hidePage()
+    wait(1_000)
+    showPage()
+    expect(seen.lost).not.toHaveBeenCalled()
+    verdictPending = false
+    hidePage()
+    showPage()
+    assert.equal(sockets().length, 2)
   })
 
   test('a backoff earned while away is not waited out', () => {

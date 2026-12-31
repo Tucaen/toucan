@@ -206,7 +206,7 @@ Two independent layers, and it is worth being precise about which one does what:
 - **The tailnet decides reachability.** Only devices on your tailnet can open a connection to
   the host at all. Toucan is never exposed to the public internet.
 - **The pairing token decides authorization.** A device on your tailnet is *reachable*, not
-  *trusted*. Every `/api` request and every chat socket presents the token; without it, a caller
+  *trusted*. Every `/api` request and every live socket presents the token; without it, a caller
   learns nothing but `401`. There are no cookies and no sessions — the token is the whole story.
 
 Consequences to keep in mind:

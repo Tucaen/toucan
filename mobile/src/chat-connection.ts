@@ -18,8 +18,8 @@ import { openActivity, openMessage, type RemoteTranscriptPage } from '../../src/
 import { pendingRequestFrom, type PendingRequest } from './chat-view'
 
 /**
- * Everything the chat view's connection decides, without a socket. The hook owns the WebSocket and
- * the timers; this module owns what a frame, a drop, or a rejoin *means*, so reconnect correctness
+ * Everything the chat view's connection decides, without a socket. `live-socket.ts` owns the WebSocket
+ * and the timers; this module owns what a frame, a drop, or a rejoin *means*, so reconnect correctness
  * - the hard part of reading a chat remotely - is testable as plain data.
  *
  * The convergence rule is deliberately dumb: a snapshot replaces the transcript wholesale, an

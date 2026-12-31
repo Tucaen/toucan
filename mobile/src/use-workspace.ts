@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RemoteWorkspaceSnapshot } from '../../src/shared/remote-access'
-import { REMOTE_CHAT_PROTOCOL, remoteChatBearerProtocol } from '../../src/shared/remote-chat'
 import { parseRemoteWorkspaceFrame, REMOTE_WORKSPACE_SOCKET_PATH } from '../../src/shared/remote-live-socket'
 import { onReturn } from './foreground'
 import type { HostProbe } from './host-status'
-import { hostSocketUrl, type SavedHost } from './hosts'
-import { openLiveSocket } from './live-socket'
+import type { SavedHost } from './hosts'
+import { hostSocket, openLiveSocket } from './live-socket'
 import { fetchWorkspace, WORKSPACE_POLL_MS } from './remote-client'
 
 export interface Workspace {
@@ -45,7 +44,6 @@ export function useWorkspace(
     if (id === undefined || origin === undefined || token === undefined) return
     let disposed = false
     let live = false
-    let questioned = false
     let frames = 0
     let reading: AbortController | null = null
 
@@ -80,34 +78,28 @@ export function useWorkspace(
     }
 
     const socket = openLiveSocket({
-      open: () =>
-        new WebSocket(hostSocketUrl(origin, REMOTE_WORKSPACE_SOCKET_PATH), [
-          REMOTE_CHAT_PROTOCOL,
-          remoteChatBearerProtocol(token)
-        ]),
-      onFrame: (data) => {
+      open: () => hostSocket({ origin, token }, REMOTE_WORKSPACE_SOCKET_PATH),
+      onFrame: (data, questioned) => {
         const snapshot = parseRemoteWorkspaceFrame(data)
         if (!snapshot) return
         frames += 1
-        // While the socket is being questioned a frame may be one that waited out the absence.
         if (!questioned) live = true
         setWorkspace({ snapshot, current: live })
       },
       onChecking: () => {
-        questioned = true
         live = false
         stale()
       },
       onConfirmed: () => {
-        questioned = false
         if (frames === 0) return
         live = true
         setWorkspace((shown) => (shown.snapshot && !shown.current ? { ...shown, current: true } : shown))
       },
       onLost: () => {
-        questioned = false
+        // Only what the socket itself was showing goes old with it. Against a host too old to have one
+        // every attempt ends here, and what the reads brought is as current as it was.
+        if (live) stale()
         live = false
-        stale()
         void read()
       },
       onHeard: () => {

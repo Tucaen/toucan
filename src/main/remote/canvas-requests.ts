@@ -20,7 +20,7 @@ export type { DesktopWindow }
  * (no window, a window that goes away mid-spawn, a renderer that never replies each have their own
  * words, because "your chat is starting" followed by silence is the failure a phone cannot recover
  * from; the mechanics are `window-requests.ts`). A read is told - it is idempotent, it retires a
- * badge the canvas republishes in the very projection the phone polls, and a lost one costs a
+ * badge the canvas republishes in the very projection the phone receives, and a lost one costs a
  * redundant frame later rather than a wrong answer now.
  */
 export interface RemoteCanvasRequests {

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest'
 import App from '../mobile/src/App'
-import { LIVE_SOCKET_AWAY_MS } from '../mobile/src/live-socket'
+import { LIVE_SOCKET_ANSWER_MS, LIVE_SOCKET_AWAY_MS } from '../mobile/src/live-socket'
 import { initialAgentTranscriptState } from '../src/shared/agent-transcript'
 import type { RemoteWorkspaceSnapshot } from '../src/shared/remote-access'
 import { hidePage, installPageVisibility, PhoneSocket, showPage } from './helpers/phone-page'
@@ -103,6 +103,17 @@ describe('the chat list', () => {
     await tick(3_000)
     expect(screen.getByText('Renamed')).toBeInTheDocument()
   })
+
+  test('and an attempt at the live list that fails there does not make what it read old', async () => {
+    answer = () => Promise.resolve(new Response(JSON.stringify(workspace('Fix the parser', 'working'))))
+    render(<App />)
+    act(() => feed().drop())
+    await tick(600)
+    answer = () => new Promise(() => {})
+    act(() => feed().drop())
+    expect(screen.getByText('1 working')).toBeInTheDocument()
+    expect(screen.queryByText('Updating…')).not.toBeInTheDocument()
+  })
 })
 
 describe('an open chat', () => {
@@ -117,6 +128,19 @@ describe('an open chat', () => {
     assert.equal(PhoneSocket.to('/api/chats/chat-1').length, 2)
 
     act(() => chat().join(snapshot))
+    expect(screen.queryByText('Disconnected — reconnecting…')).not.toBeInTheDocument()
+  })
+
+  test('a snapshot that waited out the absence does not pass for live', async () => {
+    window.history.replaceState(null, '', '/chats/chat-1')
+    render(<App />)
+    act(() => chat().join(snapshot))
+    PhoneSocket.answering = false
+    await sleepAndReturn(1_000)
+    act(() => chat().deliver(snapshot))
+    expect(screen.getByText('Disconnected — reconnecting…')).toBeInTheDocument()
+
+    act(() => chat().deliver({ type: 'pong', id: chat().sent.at(-1)!.id }))
     expect(screen.queryByText('Disconnected — reconnecting…')).not.toBeInTheDocument()
   })
 
@@ -145,7 +169,7 @@ describe('an open chat', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'carry on' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await sleepAndReturn(LIVE_SOCKET_AWAY_MS)
-    await tick(2_000)
+    await tick(LIVE_SOCKET_ANSWER_MS)
 
     act(() => chat().join(snapshot))
     expect(screen.getByRole('textbox')).toHaveValue('carry on')

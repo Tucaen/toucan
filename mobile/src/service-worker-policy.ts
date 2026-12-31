@@ -33,7 +33,7 @@ export interface RequestFacts {
 }
 
 export type FetchPlan =
-  /** Network first, cached shell as the fallback. */
+  /** Network first, the cached shell when it fails or takes too long. */
   | 'shell'
   /** Cache first, then network - safe only because the URL is content-addressed. */
   | 'immutable-asset'

@@ -129,7 +129,7 @@ export type RemoteChatClientMessage =
   /**
    * "I am looking at this chat." The one client frame with no `requestId` and no verdict, because
    * it is the one that asks for nothing back: the badge it retires is republished by the canvas in
-   * the workspace projection the phone already polls, so the projection *is* the answer, and a read
+   * the workspace projection the phone already receives, so the projection *is* the answer, and a read
    * that never landed is reissued by the next thing the reader watches settle.
    *
    * It names no kinds either. What a *view* clears is the canvas's `READ_ON_VIEW_KINDS` and stays

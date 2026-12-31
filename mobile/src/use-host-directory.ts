@@ -50,7 +50,7 @@ export interface HostDirectoryController {
   /** A host answered `401`. Only that host drops into re-pairing. */
   revokeHost(id: string): void
   /**
-   * Folds an outcome a screen already learned into the shared map, so the workspace poll's verdict
+   * Folds an outcome a screen already learned into the shared map, so the live workspace's verdict
    * on the selected host is the same fact the switcher reports rather than a second opinion.
    */
   reportProbe(id: string, probe: HostProbe): void

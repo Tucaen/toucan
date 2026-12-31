@@ -87,7 +87,7 @@ self.addEventListener('fetch', (event) => {
   )
   // Not calling `respondWith` at all is what makes pass-through identical to having no worker: the
   // browser performs the request itself, headers, redirects and all.
-  if (plan === 'shell') event.respondWith(shellFirst(self, event.request, (work) => event.waitUntil(work)))
+  if (plan === 'shell') event.respondWith(shellFirst(self, event.request))
   else if (plan === 'immutable-asset') event.respondWith(cacheFirst(self, event.request))
 })
 
