@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest'
 import type { RemoteAccessState, RemoteWorkspaceProjection } from '../src/shared/remote-access'
 import type { RemoteChatSpawnRequest, RemoteChatSpawnResult } from '../src/shared/remote-spawn'
 import type { RemoteChatCloseResult } from '../src/shared/remote-close'
-import type { AgentApi } from '../src/shared/agent'
+import type { AgentApi, AgentEvent } from '../src/shared/agent'
 import type { WorkspaceState } from '../src/shared/workspace'
 import { attentionItemId, type AttentionItem } from '../src/shared/attention'
 import { createMockAgentApi } from './dom/agent-api-mock'
@@ -59,6 +59,8 @@ let requestSpawn: ((requestId: string, request: RemoteChatSpawnRequest) => void)
 let spawnResults: { requestId: string; result: RemoteChatSpawnResult; publishedByThen: number }[]
 /** The host's side of a phone reporting that it read a chat. One way: there is nothing to answer. */
 let reportRead: ((chatId: string) => void) | null
+/** Main's side of a live session: publishes one event to the chat node's conversation. */
+let emitAgent: (id: string, event: AgentEvent) => void
 /** The host's side of a phone closing a chat: what it asked, and the renderer's verdict. */
 let requestClose: ((requestId: string, chatId: string) => void) | null
 let closeResults: { requestId: string; result: RemoteChatCloseResult }[]
@@ -77,10 +79,12 @@ function remoteApis(
   reportRead = null
   requestClose = null
   closeResults = []
+  const agent = createMockAgentApi(agentOverrides)
+  emitAgent = agent.emit
 
   return {
     shellApi: { copyText: vi.fn((text: string) => copied.push(text)) },
-    agentApi: createMockAgentApi(agentOverrides).api as unknown as Record<string, unknown>,
+    agentApi: agent.api as unknown as Record<string, unknown>,
     remoteApi: {
       state: vi.fn(async () => initial),
       applySettings: vi.fn(async (settings: { enabled: boolean; port: number }) => {
@@ -325,17 +329,37 @@ describe('a chat read on the phone', () => {
   })
 
   test('does not retire a pending approval, because looking at one is not answering it', async () => {
-    await renderApp(
-      remoteState(),
-      {},
-      savedWorkspace({ attention: [unreadRecord('result', 'r1'), unreadRecord('approval', 'req-7')] })
-    )
+    await renderWithUnread()
     await waitFor(() => expect(reportRead).not.toBeNull())
+    act(() =>
+      emitAgent('chat-1', {
+        type: 'approval',
+        approvalId: 'req-7',
+        title: 'Run command: npm test',
+        options: [{ id: 'allow', label: 'Allow Once', kind: 'allow_once' }]
+      })
+    )
+    await waitFor(() => expect(published[published.length - 1].chats[0].unread).toBe(2))
 
     reportRead!('chat-1')
 
     await waitFor(() => expect(published[published.length - 1].chats[0].unread).toBe(1))
     expect(published[published.length - 1].chats[0].attention).toBe('approval')
+
+    // Its end is what clears it, wherever it was answered, with nothing reloaded.
+    act(() => emitAgent('chat-1', { type: 'approval_resolved', approvalId: 'req-7' }))
+    await waitFor(() => expect(published[published.length - 1].chats[0].attention).toBeUndefined())
+  })
+
+  test('an approval saved before a restart is not published once its chat runs again', async () => {
+    await renderApp(
+      remoteState(),
+      {},
+      savedWorkspace({ attention: [unreadRecord('result', 'r1'), unreadRecord('approval', 'req-7')] })
+    )
+
+    await waitFor(() => expect(published[published.length - 1].chats[0].unread).toBe(1))
+    expect(published[published.length - 1].chats[0].attention).toBe('result')
   })
 
   test('a read for a chat the canvas no longer has clears nothing and breaks nothing', async () => {
