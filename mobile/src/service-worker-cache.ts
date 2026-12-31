@@ -1,4 +1,4 @@
-import { cacheableAsShell, CLIENT_CACHE, PRECACHED_SHELL } from './service-worker-policy'
+import { cacheableAsShell, CLIENT_CACHE, IMMUTABLE_ASSET_PREFIX, PRECACHED_SHELL } from './service-worker-policy'
 
 /**
  * The two caching strategies the worker carries out, with the runtime handed in.
@@ -19,23 +19,56 @@ export interface ServiceWorkerRuntime {
  * Network first for a page load, because the desktop is the authority on everything the page then
  * asks for and a cached shell is only ever a way to open the app at all.
  *
+ * First, not only: a phone that just woke often opens the app before its network or its tunnel is back,
+ * and a request sent then does not fail, it hangs. So past `SHELL_DEADLINE_MS` the cached shell opens
+ * instead - the page says for itself that it is still connecting - and the late reply only refreshes
+ * the cache for the next open, through `keepAlive`.
+ *
  * The reply is cached only when it *is* a shell: a navigation to `/sw.js` or `/icon-192.png` is
  * still a navigation, and caching one under the shell's key is how the next offline open would
  * serve a PNG in place of the app. See `cacheableAsShell`.
  */
-export async function shellFirst(runtime: ServiceWorkerRuntime, request: Request): Promise<Response> {
-  try {
+export async function shellFirst(
+  runtime: ServiceWorkerRuntime,
+  request: Request,
+  keepAlive: (work: Promise<unknown>) => void = () => {}
+): Promise<Response> {
+  const network = (async () => {
     const response = await runtime.fetch(request)
     if (cacheableAsShell(response)) {
       const cache = await runtime.caches.open(CLIENT_CACHE)
       await cache.put(PRECACHED_SHELL, response.clone())
     }
     return response
+  })()
+  keepAlive(network.catch(() => undefined))
+  try {
+    const first = await Promise.race([network, deadline(SHELL_DEADLINE_MS)])
+    return first ?? (await openableShell(runtime)) ?? (await network)
   } catch (error) {
     const cached = await runtime.caches.match(PRECACHED_SHELL)
     if (cached) return cached
     throw error
   }
+}
+
+/** @internal exported for tests */
+export const SHELL_DEADLINE_MS = 2_500
+
+function deadline(ms: number): Promise<null> {
+  return new Promise((resolve) => setTimeout(() => resolve(null), ms))
+}
+
+/**
+ * The cached shell, if everything it loads is cached with it. The network is slow here rather than
+ * gone, so a shell whose bundle would have to come over it is no faster than waiting for the real one.
+ */
+async function openableShell(runtime: ServiceWorkerRuntime): Promise<Response | undefined> {
+  const cached = await runtime.caches.match(PRECACHED_SHELL)
+  if (!cached) return undefined
+  const assets = (await cached.clone().text()).match(new RegExp(`${IMMUTABLE_ASSET_PREFIX}[^"'\\s>]+`, 'g')) ?? []
+  const held = await Promise.all(assets.map((asset) => runtime.caches.match(asset)))
+  return held.every(Boolean) ? cached : undefined
 }
 
 /** Cache first, sound only for content-addressed URLs: a changed asset is a different request. */

@@ -1,6 +1,11 @@
 import { strict as assert } from 'node:assert'
-import { describe, test } from 'vitest'
-import { cacheFirst, shellFirst, type ServiceWorkerRuntime } from '../mobile/src/service-worker-cache'
+import { describe, test, vi } from 'vitest'
+import {
+  cacheFirst,
+  SHELL_DEADLINE_MS,
+  shellFirst,
+  type ServiceWorkerRuntime
+} from '../mobile/src/service-worker-cache'
 import {
   cacheableAsShell,
   fetchPlan,
@@ -167,6 +172,42 @@ describe('what a navigation is allowed to leave in the cache', () => {
 
     await caches.open(CLIENT_CACHE).then((cache) => cache.put(PRECACHED_SHELL, html('<!doctype html>the app')))
     assert.equal(await (await shellFirst(offline, new Request(`${ORIGIN}/`))).text(), '<!doctype html>the app')
+  })
+})
+
+describe('opening the app while the network hangs', () => {
+  const SHELL = '<!doctype html><script src="/assets/index-a1b2c3.js"></script>'
+  const hanging = (): Promise<Response> => new Promise(() => {})
+
+  test('the cached shell opens after the deadline instead of a blank page', async () => {
+    vi.useFakeTimers()
+    try {
+      const caches = fakeCaches()
+      const cache = await caches.open(CLIENT_CACHE)
+      await cache.put(PRECACHED_SHELL, html(SHELL))
+      await cache.put('/assets/index-a1b2c3.js', new Response('console.log(1)'))
+      const opened = shellFirst(runtime(caches, hanging), new Request(`${ORIGIN}/`))
+      await vi.advanceTimersByTimeAsync(SHELL_DEADLINE_MS)
+      assert.equal(await (await opened).text(), SHELL)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a shell whose bundle is not cached keeps waiting for the network', async () => {
+    vi.useFakeTimers()
+    try {
+      const caches = fakeCaches()
+      await caches.open(CLIENT_CACHE).then((cache) => cache.put(PRECACHED_SHELL, html(SHELL)))
+      let reply = (_response: Response): void => {}
+      const slow = (): Promise<Response> => new Promise((resolve) => (reply = resolve))
+      const opened = shellFirst(runtime(caches, slow), new Request(`${ORIGIN}/`))
+      await vi.advanceTimersByTimeAsync(SHELL_DEADLINE_MS * 2)
+      reply(html('<!doctype html>fresh'))
+      assert.equal(await (await opened).text(), '<!doctype html>fresh')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
