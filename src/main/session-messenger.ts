@@ -107,7 +107,7 @@ export interface SessionMessenger {
   execute(callerNodeId: string, command: MessagingCommand, args: unknown): Promise<MessagingReply>
   /** Every session event, from the broker's observer. */
   observe(nodeId: string, event: AgentEvent): void
-  /** A session was stopped - closed or relaunched - which publishes no event: the broker's `onClosed`. */
+  /** A session was stopped, closed or relaunched, which publishes no turn boundary: the broker's `onClosed`. */
   sessionClosed(nodeId: string): void
   /**
    * The canvas's chat nodes right now, from a workspace save: an open ask whose target is gone is

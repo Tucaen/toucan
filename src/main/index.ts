@@ -542,7 +542,7 @@ void app.whenReady().then(async () => {
     resolve: orchestrationSessionForNode,
     readUsage: async (provider) => (await providerUsage.read({ force: true, provider }))[provider]?.status ?? null,
     promptWhenIdle: (nodeId, text) => agentManager.promptWhenIdle(nodeId, text),
-    kill: (nodeId) => agentManager.kill(nodeId),
+    stopSession: (nodeId) => agentManager.stop(nodeId),
     changed: (record) => {
       publishOrchestrationState(record)
       if (record.lifecycle?.status === 'stopped') orchestrationWaker.orchestrationStopped(record)
@@ -692,7 +692,7 @@ void app.whenReady().then(async () => {
       promptWhenIdle: (nodeId, text) => agentManager.promptWhenIdle(nodeId, text),
       answerQuestion: (nodeId, requestId, content) => agentManager.resolveElicitation(nodeId, requestId, content),
       stop: (nodeId, { starting }) => {
-        agentManager.kill(nodeId)
+        agentManager.stop(nodeId)
         // A session the canvas is still bringing up is not the broker's yet: close its node too.
         if (starting) ticketSessions.cancel(nodeId)
       },
@@ -838,11 +838,11 @@ void app.whenReady().then(async () => {
         .catch((error: unknown) => mainLog('orchestration pacing')(`could not resolve activity: ${String(error)}`))
     }
   })
-  // A stopped session publishes nothing on its way out; messaging must still drop its turn state.
+  // A session Toucan stops reaches no turn boundary; messaging must still drop its turn state.
   agentEvents.onClosed((id) => {
     sessionMessenger.sessionClosed(id)
     orchestrationWaker.sessionClosed(id)
-    // A stopped ticket session leaves the machine-wide count without an `exited` event.
+    // A retired ticket session leaves the machine-wide count without an `exited` event.
     orchestratorEndpoint.machineSessionsChanged()
   })
   // The snapshot is the only place a project's `ticketsDirectory` is recorded, so it is read per
@@ -996,6 +996,7 @@ void app.whenReady().then(async () => {
         return { ok: false, message: 'The ticket session is busy or waiting for an answer.' }
       }
       const result = await ticketCleanup.request(request)
+      // Not `stop`: the window has just put the node to sleep, so it shows no session any more.
       if (result.ok && request.phase === 'retire') agentManager.kill(request.session.nodeId)
       return result
     },

@@ -848,6 +848,12 @@ test('an adapter that exits on its own finalizes the record without retiring the
     await session.settle()
 
     assert.equal(session.record('codex-conv-1')?.status, 'completed')
+
+    // The node is closed days later: that is not when the session ended.
+    const endedAt = session.record('codex-conv-1')?.updatedAt
+    session.close()
+    await session.settle()
+    assert.equal(session.record('codex-conv-1')?.updatedAt, endedAt)
   } finally {
     session.dispose()
   }

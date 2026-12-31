@@ -65,9 +65,9 @@ export interface SessionOutcomeWatch {
   recordWrites(paths: readonly string[]): void
   /**
    * The session is over: settle its record's status. Called for the two ways that happens - the
-   * broker channel being retired (`stop`) and the adapter exiting on its own, which retires no
-   * channel - and safe to call for both, since the second finalize of one session rewrites the
-   * same record.
+   * broker channel being retired (`kill`) and the session ending while its node stays, which retires
+   * no channel - and safe to call for both: the channel may be retired days later, and that says
+   * nothing new about when the session ended.
    */
   finalize(): void
 }
@@ -357,6 +357,7 @@ export function createSessionOutcomeIndexer(options: SessionOutcomeIndexerOption
        */
       const finalize = (): void => {
         const captured = last
+        last = null
         if (!captured || !captured.context.conversationId) return
         const identity = { provider: captured.context.provider, conversationId: captured.context.conversationId }
         // The one verdict both passes reach, so they can only ever differ in the record they were
@@ -434,8 +435,8 @@ export function createSessionOutcomeIndexer(options: SessionOutcomeIndexerOption
           }
           queue(last)
         },
-        // Retiring the channel is one of the two ways a session ends; the adapter exiting on its
-        // own is the other, and it reaches `finalize` through the session manager instead.
+        // Retiring the channel is one of the two ways a session ends; ending while its node stays is
+        // the other, and it reaches `finalize` through the session manager instead.
         { closed: finalize }
       )
 

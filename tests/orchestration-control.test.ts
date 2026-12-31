@@ -64,7 +64,7 @@ function harness() {
       prompts.push({ nodeId, text })
       return { ok: true }
     },
-    kill: (nodeId) => killed.push(nodeId),
+    stopSession: (nodeId) => killed.push(nodeId),
     changed: (next) => changes.push(next),
     now: () => now,
     schedule: (callback) => {
@@ -136,7 +136,7 @@ test('the record is paused before the provider usage read returns', async () => 
       return new Promise((resolve) => (finishUsage = resolve))
     },
     promptWhenIdle: async () => ({ ok: true }),
-    kill: () => undefined
+    stopSession: () => undefined
   })
 
   controller.observe('ticket-1', {
@@ -171,7 +171,7 @@ test('a usage-limit failure reads reset information from the provider of the fai
       return null
     },
     promptWhenIdle: async () => ({ ok: true }),
-    kill: () => undefined
+    stopSession: () => undefined
   })
 
   controller.observe('ticket-1', {
@@ -305,7 +305,7 @@ test('reading a persisted pause after restart re-arms its reset timer', async ()
       prompts.push(nodeId)
       return { ok: true }
     },
-    kill: () => undefined,
+    stopSession: () => undefined,
     now: () => RESET - 1,
     schedule: (callback) => {
       timers.push(callback)
@@ -446,7 +446,7 @@ test('resolves the orchestrator could not take yet all arrive at its next ready,
       prompts.push(text)
       return { ok: true }
     },
-    kill: () => undefined
+    stopSession: () => undefined
   })
   let asked = addOrchestrationQuestion(record(), { markdown: 'a' }, 't1').record!
   asked = addOrchestrationQuestion(asked, { markdown: 'b' }, 't1').record!

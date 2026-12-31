@@ -59,11 +59,16 @@ export interface AgentEventBroker {
    */
   observe(observer: (id: string, event: AgentEvent) => void): () => void
   /**
-   * Hears every `close`. A stopped session - closed, or torn down to be relaunched - publishes no
-   * status or turn boundary on its way out, so a main-side watcher that follows turns (session messaging, #2)
-   * learns here that the turn in flight will never reach a boundary.
+   * Hears every `close` and `end`. Neither publishes a turn boundary on the session's way out, so a main-side watcher that follows turns (session messaging, #2) learns here
+   * that the turn in flight will never reach one.
    */
   onClosed(listener: (id: string) => void): () => void
+  /**
+   * Ends a session whose node stays on the canvas: publishes `exited` as its last event and keeps the
+   * snapshot and the subscribers, so everyone showing the session - and a phone that opens it later -
+   * reads it as ended. The `close` that comes when the node relaunches or leaves retires them.
+   */
+  end(id: string, message: string): void
   /** Retires a session: drops its snapshot and its subscribers. The id may be reused fresh later. */
   close(id: string): void
 }
@@ -92,27 +97,39 @@ export function createAgentEventBroker(options?: { now?: () => number }): AgentE
     return created
   }
 
+  const publish = (id: string, event: AgentEvent): void => {
+    const session = channel(id)
+    session.snapshot = foldAgentEvent(session.snapshot, event, now())
+    // Snapshot of the set: a subscriber added by a callback joins from the *next* event, which
+    // is exactly what its own subscription snapshot (folded above) promises it.
+    for (const member of [...session.members]) {
+      try {
+        member.subscriber(event)
+      } catch {
+        // One broken subscriber (a renderer torn down mid-send) must not starve the rest.
+      }
+    }
+    for (const observer of [...observers]) {
+      try {
+        observer(id, event)
+      } catch {
+        // Same rule for observers.
+      }
+    }
+  }
+
+  const tellClosed = (id: string): void => {
+    for (const listener of [...closedListeners]) {
+      try {
+        listener(id)
+      } catch {
+        // Same rule as observers.
+      }
+    }
+  }
+
   return {
-    publish(id, event): void {
-      const session = channel(id)
-      session.snapshot = foldAgentEvent(session.snapshot, event, now())
-      // Snapshot of the set: a subscriber added by a callback joins from the *next* event, which
-      // is exactly what its own subscription snapshot (folded above) promises it.
-      for (const member of [...session.members]) {
-        try {
-          member.subscriber(event)
-        } catch {
-          // One broken subscriber (a renderer torn down mid-send) must not starve the rest.
-        }
-      }
-      for (const observer of [...observers]) {
-        try {
-          observer(id, event)
-        } catch {
-          // Same rule for observers.
-        }
-      }
-    },
+    publish,
 
     fold(id, event): void {
       const session = channel(id)
@@ -158,16 +175,15 @@ export function createAgentEventBroker(options?: { now?: () => number }): AgentE
       return () => closedListeners.delete(listener)
     },
 
+    end(id, message): void {
+      publish(id, { type: 'status', status: 'exited', message })
+      tellClosed(id)
+    },
+
     close(id): void {
       const session = channels.get(id)
       channels.delete(id)
-      for (const listener of [...closedListeners]) {
-        try {
-          listener(id)
-        } catch {
-          // Same rule as observers.
-        }
-      }
+      tellClosed(id)
       if (!session) return
       for (const member of session.members) {
         try {

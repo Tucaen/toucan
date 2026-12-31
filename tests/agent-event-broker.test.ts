@@ -192,3 +192,28 @@ test('onClosed hears every close, even of a session with no channel left (#2)', 
   broker.close('a')
   assert.deepEqual(closed, ['a', 'never-opened'])
 })
+
+test('an ended session stays readable for whoever shows it until it is closed', () => {
+  const broker = createAgentEventBroker({ now: () => NOW })
+  const exited: AgentEvent = { type: 'status', status: 'exited', message: 'stopped' }
+  const seen: AgentEvent[] = []
+  const observed: AgentEvent[] = []
+  const closed: string[] = []
+  let retired = 0
+  broker.subscribe('a', (event) => seen.push(event), { closed: () => retired++ })
+  broker.observe((_id, event) => observed.push(event))
+  broker.onClosed((id) => closed.push(id))
+  broker.publish('a', message('a1', 'half an answer'))
+  broker.end('a', 'stopped')
+
+  assert.deepEqual([seen.at(-1), observed.at(-1)], [exited, exited])
+  assert.deepEqual(closed, ['a'])
+  assert.equal(retired, 0)
+  const joined = broker.subscribe('a', () => undefined).snapshot
+  assert.equal(joined.status, 'exited')
+  assert.equal(joined.messages.length, 1)
+
+  broker.close('a')
+  assert.equal(retired, 1)
+  assert.equal(broker.snapshot('a'), null)
+})

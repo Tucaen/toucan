@@ -1526,6 +1526,15 @@ export interface AcpSessionManager {
   /** Every live session and the directory it runs in, for matching sessions to worktrees. */
   liveSessions(): { nodeId: string; cwd: string; conversationId?: string }[]
   cancel(id: string): void
+  /**
+   * Stops a session whose node stays on the canvas: everyone showing it hears that it exited, and it
+   * keeps its transcript until the node resumes or leaves.
+   */
+  stop(id: string): void
+  /**
+   * Stops a session and retires its channel without a word: for the node itself, which is leaving,
+   * going dormant or relaunching. A node that stays would show the last status it heard for good.
+   */
   kill(id: string): void
   killOwned(owner: AgentEventOwner): void
   killAll(): void
@@ -1581,6 +1590,12 @@ function recordWrittenLocations(
     }
   }
   return written
+}
+
+const STOPPED_WHILE_STARTING: AgentCreateResult = {
+  ok: false,
+  status: 'error',
+  message: 'The session was stopped while it was starting.'
 }
 
 export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpSessionManager {
@@ -1851,6 +1866,9 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     running.opening = true
     try {
       const result = await openProviderSession(running)
+      // Whatever the open came to, a session stopped meanwhile did not open: applying a saved model
+      // outlives a closed connection. Its channel is over, like for `send`, or already its relaunch's.
+      if (running.stopping) return STOPPED_WHILE_STARTING
       broker.applyCreateResult(running.request.id, result)
       return result
     } finally {
@@ -2140,21 +2158,32 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
    * `sweep` is false, for a quit after which the sweep could not finish. A quit therefore leaves
    * such orphans, as does a restart for those of launches before it: the marks live in memory
    * only, so the worktree's removal (`releaseFolder`) is what ends them then.
+   *
+   * `ended` is for a node that stays on the canvas: its channel is not retired but told this as the
+   * session's exit, like that of an adapter that fell over on its own.
    */
   const stop = (
     id: string,
     terminate: (child: KillableProcess) => unknown = killProcessTree,
-    { sweep = true }: { sweep?: boolean } = {}
+    { sweep = true, ended }: { sweep?: boolean; ended?: string } = {}
   ): void => {
     stopCounts.set(id, (stopCounts.get(id) ?? 0) + 1)
     const running = agents.get(id)
-    // Before the channel goes: main also stops sessions whose node stays on the canvas (stopping an
-    // orchestration), and nothing after this could tell that node its prompts are over.
+    // Before the channel goes or the session reads as exited: nothing after this could tell a client
+    // that its prompts are over.
     if (running) cancelPendingPrompts(running)
-    // Unconditional: an unexpectedly exited agent is already out of `agents`, but its channel
-    // (snapshot and subscribers, the owner's forwarding among them) must still be retired, or the
-    // renderer's kill-then-recreate cycle would stack a second owner subscription per restart.
-    broker.close(id)
+    if (ended === undefined) {
+      // Unconditional: an exited or stopped agent is already out of `agents`, but its channel
+      // (snapshot and subscribers, the owner's forwarding among them) must still be retired, or the
+      // renderer's kill-then-recreate cycle would stack a second owner subscription per restart.
+      broker.close(id)
+    } else {
+      // A launch still waiting for its grants has a channel but no agent yet; one that already
+      // exited has said so itself.
+      const status = broker.snapshot(id)?.status
+      if (status !== undefined && status !== 'exited') broker.end(id, ended)
+      running?.sessionOutcomes?.finalize()
+    }
     const owners = [...(exitedOwners.get(id) ?? []), ...(running?.processOwner ? [running.processOwner] : [])]
     exitedOwners.delete(id)
     const endLeftovers = (): void => {
@@ -2343,8 +2372,12 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         return { ok: false, status: 'error', message: `The ${request.provider} ACP adapter is not installed.` }
       }
 
+      // An exited session keeps its channel until its node relaunches, and a reloaded window does so
+      // without the `kill` that retires it: left standing, this window would hear every event twice.
+      if (broker.snapshot(request.id)?.status === 'exited') broker.close(request.id)
+
       // Subscriber #1: the creating renderer, receiving the same fanned-out stream any other
-      // client would. Retired with the session by `stop`'s broker.close.
+      // client would. Retired by the broker.close of the node's `kill`.
       broker.subscribe(request.id, (event) => {
         if (!owner.isDestroyed()) owner.send(AGENT_CHANNELS.event, { id: request.id, event })
       })
@@ -2380,6 +2413,11 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       // The conditional awaits keep a launch with neither an orchestrator grant nor a guard-preferences
       // seam spawning synchronously within `create`, which the launch tests observe.
       const stopsBeforeGrant = stopCounts.get(request.id) ?? 0
+      const stoppedSince = (): boolean => (stopCounts.get(request.id) ?? 0) !== stopsBeforeGrant
+      /** This launch failed or broke, unless it was stopped already: its id may be a relaunch's by now. */
+      const fail = (message: string): void => {
+        if (!stoppedSince()) stop(request.id, undefined, { ended: message })
+      }
       // The main checkout when the session runs in a worktree. A canvas that cannot be read costs
       // the distinction, not the launch.
       const projectDirectory = options.projectPathFor
@@ -2412,10 +2450,10 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       const messagingGrant = options.messaging ? await options.messaging.grant(request.id) : undefined
       // The node was closed while its guard preferences or grants were pending: nothing holds the
       // handles to revoke the grants.
-      if ((stopCounts.get(request.id) ?? 0) !== stopsBeforeGrant) {
+      if (stoppedSince()) {
         orchestratorGrant?.revoke()
         messagingGrant?.revoke()
-        return { ok: false, status: 'error', message: 'The session was stopped while it was starting.' }
+        return STOPPED_WHILE_STARTING
       }
       const processOwner = request.orchestrated ? newProcessOwner() : undefined
       const baseEnvironment = agentProcessEnvironment(environment, request.id, {
@@ -2750,11 +2788,12 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         writeCode: writeAuthCode
       })
       child.on('error', (error) => {
-        // No `stopping` guard of its own: `send` already drops a publish onto a retired channel
-        // and `stop` is idempotent, so a `kill()` the OS refused during teardown costs one
-        // no-op rather than a second error in the transcript.
-        send(running, { type: 'error', message: errorMessage(error) })
-        stop(request.id)
+        // No `stopping` guard of its own: `send` drops a publish of a stopped session and `fail`
+        // leaves one alone, so a `kill()` the OS refused during teardown costs one no-op rather
+        // than a second error in the transcript.
+        const message = errorMessage(error)
+        send(running, { type: 'error', message })
+        fail(message)
       })
       child.on('exit', (code, signal) => {
         running.authentication?.dispose()
@@ -2770,8 +2809,8 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
           exitedOwners.set(request.id, [...(exitedOwners.get(request.id) ?? []), running.processOwner])
         }
         // An adapter that fell over on its own retires no broker channel, so this is the only
-        // place the index hears that the session is over. `stop` reaches the same call through
-        // `broker.close`, and finalizing twice rewrites the same record.
+        // place the index hears that the session is over. A stopped one has been finalized already,
+        // by `stop` or its `broker.close`, and a second call changes nothing.
         running.sessionOutcomes?.finalize()
         if (!running.stopping || running.openFailed) {
           options.log?.(
@@ -2826,7 +2865,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         const message = errorMessage(error)
         send(running, { type: 'error', message })
         running.openFailed = true
-        stop(request.id)
+        fail(message)
         return { ok: false, status: 'error', message }
       }
     },
@@ -3074,6 +3113,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
       void running.context.notify(methods.agent.session.cancel, { sessionId: running.sessionId })
     },
 
+    stop: (id) => stop(id, undefined, { ended: 'Toucan stopped this session.' }),
     kill: (id) => stop(id),
     // Teardown: a closing window or a quitting Toucan runs nothing after this, so the trees are
     // ended before it returns rather than in the background (`killProcessTreesNow`).

@@ -8,9 +8,11 @@ import { test } from 'vitest'
 import type { WebContents } from 'electron'
 import { createAcpSessionManager, startingProgressFrom } from '../src/main/acp-session-manager'
 import { createAgentEventBroker } from '../src/main/agent-event-broker'
+import { spawnAgentProcess } from '../src/main/agent-process'
 import type { SessionOutcomeContext } from '../src/main/session-outcome-indexer'
 import type { AgentEvent, AgentEventEnvelope } from '../src/shared/agent'
-import { installScriptedAdapter } from './helpers/scripted-adapter'
+import { foldAgentEvent, initialAgentTranscriptState } from '../src/shared/agent-transcript'
+import { installAdapterStub, installScriptedAdapter } from './helpers/scripted-adapter'
 
 /**
  * An adapter whose prompt turn parks on an approval (so it is provably still working), optionally
@@ -901,4 +903,176 @@ test('a window that reloads over a waiting session is told what it still waits o
       false
     )
   })
+})
+
+/** A window that records what it hears, folded the way its node folds it. */
+function recordingWindow(): { owner: WebContents; heard: AgentEvent[]; status(): string } {
+  const heard: AgentEvent[] = []
+  return {
+    owner: {
+      isDestroyed: () => false,
+      send: (_channel: string, envelope: AgentEventEnvelope) => heard.push(envelope.event)
+    } as unknown as WebContents,
+    heard,
+    status: () => heard.reduce((state, event) => foldAgentEvent(state, event, 0), initialAgentTranscriptState()).status
+  }
+}
+
+test('a session main stops exits for its clients and keeps its transcript, once', async () => {
+  await withOpenPrompts('ask me', async ({ manager, broker, events }) => {
+    const closed: string[] = []
+    broker.onClosed((id) => closed.push(id))
+    manager.stop('node-1')
+    manager.stop('node-1')
+
+    const last = events.at(-1)
+    assert.equal(last?.type === 'status' && last.status, 'exited')
+    assert.equal(events.filter((event) => event.type === 'status' && event.status === 'exited').length, 1)
+    assert.equal(
+      events.some((event) => event.type === 'error' || event.type.startsWith('turn_')),
+      false
+    )
+    assert.deepEqual(closed, ['node-1'])
+    // A phone that opens the chat now joins the ended session, not a fresh one that reads as starting.
+    assert.equal(broker.snapshot('node-1')?.status, 'exited')
+    assert.equal(broker.snapshot('node-1')?.approval, null)
+    assert.deepEqual(manager.liveSessions(), [])
+
+    manager.kill('node-1')
+    assert.equal(broker.snapshot('node-1'), null)
+  })
+})
+
+test('a stopped session relaunched by a reloaded window is heard once', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-reload-'))
+  promptingAdapter(appPath, {})
+  const broker = createAgentEventBroker()
+  const manager = createAcpSessionManager({ appPath, broker })
+  const window = recordingWindow()
+  try {
+    await manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, window.owner)
+    manager.stop('node-1')
+    assert.equal(window.status(), 'exited')
+
+    window.heard.length = 0
+    await manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, window.owner)
+    assert.equal(window.heard.filter((event) => event.type === 'status' && event.status === 'ready').length, 1)
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a session stopped while its launch waits for its grants exits too', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-stop-launch-'))
+  promptingAdapter(appPath, {})
+  const broker = createAgentEventBroker()
+  let release = (): void => undefined
+  const manager = createAcpSessionManager({
+    appPath,
+    broker,
+    projectPathFor: () => new Promise((resolve) => (release = () => resolve(undefined)))
+  })
+  try {
+    const created = manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, recordingWindow().owner)
+    manager.stop('node-1')
+    release()
+
+    assert.equal((await created).ok, false)
+    assert.equal(broker.snapshot('node-1')?.status, 'exited')
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a session whose adapter cannot start, or breaks later, stays readable as exited', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-broken-'))
+  promptingAdapter(appPath, {})
+  installAdapterStub(appPath, 'codex-acp')
+  const broker = createAgentEventBroker()
+  const children: ChildProcessWithoutNullStreams[] = []
+  const manager = createAcpSessionManager({
+    appPath,
+    broker,
+    spawnAgent: (launch) => {
+      children.push(spawnAgentProcess(launch))
+      return children.at(-1)!
+    }
+  })
+  const window = recordingWindow()
+  try {
+    // The stub ends at once, so the handshake fails.
+    const result = await manager.create({ id: 'node-1', provider: 'codex', cwd: appPath }, recordingWindow().owner)
+    assert.equal(result.status, 'error')
+    assert.equal(broker.snapshot('node-1')?.status, 'exited')
+
+    await manager.create({ id: 'node-2', provider: 'claude', cwd: appPath }, window.owner)
+    manager.startPrompt('node-2', 'work')
+    assert.equal(window.status(), 'working')
+    children[1].emit('error', new Error('the pipe broke'))
+    assert.deepEqual([window.status(), broker.snapshot('node-2')?.status], ['exited', 'exited'])
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a launch that fails after its node relaunched leaves the relaunch alone', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-relaunch-'))
+  installScriptedAdapter(appPath, 'claude-agent-acp', {
+    handleRequest: `
+  if (request.method === 'session/new' && !request.params.cwd.endsWith('parked')) send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'live-session' } })`
+  })
+  mkdirSync(join(appPath, 'parked'))
+  const broker = createAgentEventBroker()
+  const manager = createAcpSessionManager({ appPath, broker })
+  const window = recordingWindow()
+  try {
+    const parked = manager.create({ id: 'node-1', provider: 'claude', cwd: join(appPath, 'parked') }, window.owner)
+    await until(() => (manager.liveSessions().length > 0 ? true : undefined))
+    manager.kill('node-1')
+    const relaunch = manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, window.owner)
+
+    assert.equal((await parked).ok, false)
+    assert.equal((await relaunch).status, 'ready')
+    assert.equal(broker.snapshot('node-1')?.status, 'ready')
+    assert.equal(manager.liveSessions().length, 1)
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a session stopped while its launch applies the saved model did not open', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-stop-model-'))
+  installScriptedAdapter(appPath, 'claude-agent-acp', {
+    handleRequest: `
+  if (request.method === 'session/new') send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'live-session', configOptions: [{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }, { value: 'opus', name: 'Opus' }]
+  }] } })
+  else if (request.method === 'session/set_config_option') process.stderr.write('applying the model\\n')`
+  })
+  const broker = createAgentEventBroker()
+  let applying = false
+  const manager = createAcpSessionManager({
+    appPath,
+    broker,
+    spawnAgent: (launch) => {
+      const child = spawnAgentProcess(launch)
+      child.stderr.on('data', (chunk) => (applying ||= String(chunk).includes('applying the model')))
+      return child
+    }
+  })
+  try {
+    const created = manager.create(
+      { id: 'node-1', provider: 'claude', cwd: appPath, modelId: 'opus' },
+      recordingWindow().owner
+    )
+    await until(() => applying || undefined)
+    manager.stop('node-1')
+
+    // The window folds this result over the exit it has just heard.
+    assert.equal((await created).status, 'error')
+    assert.equal(broker.snapshot('node-1')?.status, 'exited')
+  } finally {
+    manager.killAll()
+  }
 })

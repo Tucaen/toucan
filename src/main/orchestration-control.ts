@@ -30,7 +30,7 @@ export interface OrchestrationControllerOptions {
   resolve(nodeId: string): Promise<OrchestrationSession | null | undefined>
   readUsage(provider: AgentProvider): Promise<AgentRateLimitStatus | null>
   promptWhenIdle(nodeId: string, text: string): Promise<AgentPromptResult>
-  kill(nodeId: string): void
+  stopSession(nodeId: string): void
   changed?(record: OrchestrationRecord): void
   now?(): number
   schedule?(callback: () => void, ms: number): () => void
@@ -340,7 +340,7 @@ export function createOrchestrationController(options: OrchestrationControllerOp
       for (const ticket of record.tickets) {
         if (!ticket.session?.nodeId) continue
         pendingPrompts.delete(ticket.session.nodeId)
-        options.kill(ticket.session.nodeId)
+        options.stopSession(ticket.session.nodeId)
       }
       options.changed?.(record)
       return record
