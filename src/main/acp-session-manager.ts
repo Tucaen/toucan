@@ -50,6 +50,7 @@ import { effortSelectorFromConfigOptions } from '../shared/agent-effort'
 import { modelSelectorFromConfigOptions } from '../shared/agent-models'
 import { withCodexSessionConfig } from '../shared/codex-config'
 import { pathIdentity } from '../shared/paths'
+import { openApprovals } from '../shared/agent-transcript'
 import {
   PROJECT_DIRECTORY_ENV,
   expandEnvironmentReferences,
@@ -1682,8 +1683,8 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
   }
 
   /**
-   * Ends one prompt, answered or not. Whichever way it ended, every subscriber has to hear it: the
-   * card, the "Needs approval" badge and the phone push all stand until its `*_resolved` arrives.
+   * Ends one prompt, answered or not, and tells every subscriber: the card and the "Needs approval"
+   * badge stand until its `*_resolved` arrives.
    */
   const settleApproval = (
     running: RunningAgent,
@@ -1707,6 +1708,16 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     running.pendingElicitations.delete(requestId)
     pending.resolve(response)
     send(running, { type: 'decision_resolved', requestId })
+  }
+
+  /**
+   * Ends a prompt the agent withdrew (`$/cancel_request`): both adapters do when the turn that asked
+   * is stopped, and then wait for no answer. A withdrawal read together with the request it names has
+   * already aborted the signal, which then fires no event.
+   */
+  const onWithdrawn = (signal: AbortSignal, settle: () => void): void => {
+    if (signal.aborted) settle()
+    else signal.addEventListener('abort', settle, { once: true })
   }
 
   /** The session is gone (stopped or exited), so nobody waits on what it asked any more. */
@@ -2136,11 +2147,14 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     { sweep = true }: { sweep?: boolean } = {}
   ): void => {
     stopCounts.set(id, (stopCounts.get(id) ?? 0) + 1)
+    const running = agents.get(id)
+    // Before the channel goes: main also stops sessions whose node stays on the canvas (stopping an
+    // orchestration), and nothing after this could tell that node its prompts are over.
+    if (running) cancelPendingPrompts(running)
     // Unconditional: an unexpectedly exited agent is already out of `agents`, but its channel
     // (snapshot and subscribers, the owner's forwarding among them) must still be retired, or the
     // renderer's kill-then-recreate cycle would stack a second owner subscription per restart.
     broker.close(id)
-    const running = agents.get(id)
     const owners = [...(exitedOwners.get(id) ?? []), ...(running?.processOwner ? [running.processOwner] : [])]
     exitedOwners.delete(id)
     const endLeftovers = (): void => {
@@ -2153,7 +2167,6 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
     running.wakeGate?.dispose()
     running.stopping = true
     clearBackgroundTasks(running)
-    cancelPendingPrompts(running)
     running.authentication?.dispose()
     running.orchestratorGrant?.revoke()
     running.messagingGrant?.revoke()
@@ -2306,7 +2319,19 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
         }
       }
       const existing = agents.get(request.id)
-      if (existing) return openSession(existing)
+      if (existing) {
+        const result = await openSession(existing)
+        // A reloaded window starts from an empty transcript while the agent still waits. Sent to that
+        // window alone: publishing them again would wake the orchestrator for the same question.
+        const waiting = broker.snapshot(request.id)
+        const tell = (event: AgentEvent): void => {
+          if (!owner.isDestroyed()) owner.send(AGENT_CHANNELS.event, { id: request.id, event })
+        }
+        for (const { id, ...approval } of waiting ? openApprovals(waiting) : [])
+          tell({ type: 'approval', approvalId: id, ...approval })
+        for (const decision of waiting?.decisionRequests ?? []) tell({ type: 'decision_request', request: decision })
+        return result
+      }
 
       let path: string
       try {
@@ -2596,9 +2621,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
               resolve,
               optionIds: new Set(permissionOptions.map((option) => option.id))
             })
-            // The agent withdrew the request (`$/cancel_request`): both adapters do when the turn
-            // that asked is stopped, and then wait for no answer.
-            signal.addEventListener('abort', () => settleApproval(running, approvalId), { once: true })
+            onWithdrawn(signal, () => settleApproval(running, approvalId))
           })
         })
         .onRequest(methods.client.elicitation.create, async ({ params, signal }) => {
@@ -2622,8 +2645,7 @@ export function createAcpSessionManager(options: AcpSessionManagerOptions): AcpS
             })
             return new Promise((resolve) => {
               pendingElicitations.set(requestId, { resolve })
-              // Withdrawn by the agent, exactly like a permission request above.
-              signal.addEventListener('abort', () => settleElicitation(running, requestId), { once: true })
+              onWithdrawn(signal, () => settleElicitation(running, requestId))
             })
           }
           return elicitationNotShown('its elicitation mode is not supported')

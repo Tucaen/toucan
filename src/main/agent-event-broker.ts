@@ -59,8 +59,8 @@ export interface AgentEventBroker {
    */
   observe(observer: (id: string, event: AgentEvent) => void): () => void
   /**
-   * Hears every `close`. A stopped session - closed, or torn down to be relaunched - publishes
-   * nothing on its way out, so a main-side watcher that follows turns (session messaging, #2)
+   * Hears every `close`. A stopped session - closed, or torn down to be relaunched - publishes no
+   * status or turn boundary on its way out, so a main-side watcher that follows turns (session messaging, #2)
    * learns here that the turn in flight will never reach a boundary.
    */
   onClosed(listener: (id: string) => void): () => void

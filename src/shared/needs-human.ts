@@ -65,7 +65,7 @@ export function needsHumanChanges(chatId: string, event: AgentEvent): NeedsHuman
       if (event.status === 'auth_required')
         return [{ type: 'raise', condition: { key: conditionKey('sign-in', chatId), kind: 'sign-in', chatId } }]
       // A session that exited or is starting over holds no request any more: its pending map went
-      // with it, and no `*_resolved` will ever arrive for what it held.
+      // with it.
       if (event.status === 'exited' || event.status === 'starting')
         return [{ type: 'resolve-chat', chatId, kinds: SESSION_KINDS }]
       return [{ type: 'resolve', key: conditionKey('sign-in', chatId) }]

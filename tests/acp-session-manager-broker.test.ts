@@ -10,6 +10,7 @@ import { createAcpSessionManager, startingProgressFrom } from '../src/main/acp-s
 import { createAgentEventBroker } from '../src/main/agent-event-broker'
 import type { SessionOutcomeContext } from '../src/main/session-outcome-indexer'
 import type { AgentEvent, AgentEventEnvelope } from '../src/shared/agent'
+import { installScriptedAdapter } from './helpers/scripted-adapter'
 
 /**
  * An adapter whose prompt turn parks on an approval (so it is provably still working), optionally
@@ -754,43 +755,36 @@ test('only file-writing tool calls reach the outcome index', async () => {
  * `$/cancel_request` before the turn settles, and the process dying under it.
  */
 function abandoningAdapter(appPath: string): void {
-  const directory = join(appPath, 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist')
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(
-    join(directory, 'index.js'),
-    `
-const readline = require('node:readline')
-const lines = readline.createInterface({ input: process.stdin })
-const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
-let pendingPrompt
-lines.on('line', (line) => {
-  const request = JSON.parse(line)
-  if (request.method === 'initialize') {
-    send({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })
-  } else if (request.method === 'session/new') {
+  installScriptedAdapter(appPath, 'claude-agent-acp', {
+    prelude: 'let pendingPrompt',
+    handleRequest: `
+  if (request.method === 'session/new' || request.method === 'session/load') {
     send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'live-session' } })
   } else if (request.method === 'session/prompt') {
     pendingPrompt = request.id
-    send({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {
+    const asked = [{ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: {
       sessionId: 'live-session',
       toolCall: { toolCallId: 'call-1', title: 'Run npm test', kind: 'execute' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
-    } })
-    send({ jsonrpc: '2.0', id: 901, method: 'elicitation/create', params: {
+    } }, { jsonrpc: '2.0', id: 901, method: 'elicitation/create', params: {
       mode: 'form', sessionId: 'live-session', message: 'Please answer the following questions.',
       requestedSchema: { type: 'object', properties: { scope: {
         type: 'string', title: 'Scope', oneOf: [{ const: 'Read-only', title: 'Read-only' }]
       } } }
-    } })
+    } }]
+    if (request.params.prompt[0].text === 'ask and withdraw at once') {
+      const withdrawn = asked.map(({ id }) => ({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId: id } }))
+      const end = { jsonrpc: '2.0', id: pendingPrompt, result: { stopReason: 'end_turn' } }
+      process.stdout.write([...asked, ...withdrawn, end].map((message) => JSON.stringify(message) + '\\n').join(''))
+      return
+    }
+    asked.forEach(send)
     if (request.params.prompt[0].text === 'ask, then die') setTimeout(() => process.exit(1), 100)
   } else if (request.method === 'session/cancel') {
     for (const requestId of [900, 901]) send({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId } })
     send({ jsonrpc: '2.0', id: pendingPrompt, result: { stopReason: 'cancelled' } })
-  }
-})
-`,
-    'utf8'
-  )
+  }`
+  })
 }
 
 async function withOpenPrompts(
@@ -854,5 +848,57 @@ test('an adapter that dies with prompts open retires them with the session', asy
     assert.equal(events.filter((event) => event.type === 'approval_resolved').length, 1)
     assert.ok(events.some((event) => event.type === 'approval_resolved' && event.approvalId === approvalId))
     assert.ok(events.some((event) => event.type === 'decision_resolved' && event.requestId === requestId))
+  })
+})
+
+test('a prompt withdrawn in the same breath it was asked in is retired too', async () => {
+  const appPath = mkdtempSync(join(tmpdir(), 'toucan-broker-withdrawn-'))
+  abandoningAdapter(appPath)
+  const broker = createAgentEventBroker()
+  const owner = { isDestroyed: () => false, send: () => {} } as unknown as WebContents
+  const events: AgentEvent[] = []
+  broker.subscribe('node-1', (event) => events.push(event))
+  const manager = createAcpSessionManager({ appPath, broker })
+  try {
+    await manager.create({ id: 'node-1', provider: 'claude', cwd: appPath }, owner)
+    await manager.prompt('node-1', 'ask and withdraw at once')
+
+    assert.equal(events.filter((event) => event.type === 'approval').length, 1)
+    assert.equal(events.filter((event) => event.type === 'decision_request').length, 1)
+    assert.equal(broker.snapshot('node-1')?.approval, null)
+    assert.deepEqual(broker.snapshot('node-1')?.decisionRequests, [])
+  } finally {
+    manager.killAll()
+  }
+})
+
+test('a session main stops tells its clients that its open prompts are gone', async () => {
+  // Stopping an orchestration kills its ticket sessions from main: their nodes stay on the canvas,
+  // and this is the last thing they ever hear about the prompts they were showing.
+  await withOpenPrompts('ask me', async ({ manager, events, approvalId, requestId }) => {
+    manager.kill('node-1')
+
+    assert.ok(events.some((event) => event.type === 'approval_resolved' && event.approvalId === approvalId))
+    assert.ok(events.some((event) => event.type === 'decision_resolved' && event.requestId === requestId))
+  })
+})
+
+test('a window that reloads over a waiting session is told what it still waits on', async () => {
+  await withOpenPrompts('ask me', async ({ manager, events, approvalId, requestId }) => {
+    const heard: AgentEvent[] = []
+    const reloaded = {
+      isDestroyed: () => false,
+      send: (_channel: string, envelope: AgentEventEnvelope) => heard.push(envelope.event)
+    } as unknown as WebContents
+    const before = events.length
+    await manager.create({ id: 'node-1', provider: 'claude', cwd: tmpdir() }, reloaded)
+
+    assert.ok(heard.some((event) => event.type === 'approval' && event.approvalId === approvalId))
+    assert.ok(heard.some((event) => event.type === 'decision_request' && event.request.id === requestId))
+    // Only that window: asking everyone again would wake the orchestrator for the same question.
+    assert.equal(
+      events.slice(before).some((event) => event.type === 'approval' || event.type === 'decision_request'),
+      false
+    )
   })
 })

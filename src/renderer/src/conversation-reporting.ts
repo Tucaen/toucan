@@ -48,8 +48,8 @@ export function sidebarStatus(
   // An orchestrator parked on pinned questions or the spawn checkpoint waits on the human exactly
   // like a session with a pending prompt, even though its own turn is over.
   if (orchestrationWaiting) return 'attention'
-  // A blocking record can outlast the live state by a render before it is retired - reading it back
-  // as a mere 'result' would understate it.
+  // A failure stands until it is read, and an approval or sign-in record can outlast its live state
+  // by a render - reading any of them back as a mere 'result' would understate it.
   if (unreadKind === 'approval' || unreadKind === 'auth' || unreadKind === 'failure') return 'attention'
   if (unreadKind) return 'result'
   return status === 'ready' && backgroundTasks > 0 ? 'background' : 'idle'
@@ -121,9 +121,10 @@ export function trackTurnResult(
  * the same request seen twice is one record, and answering it retires that record rather than
  * marking it read. With nothing pending, *every* approval record on the node is retired, not only
  * the one this mount raised: records are persisted while a request dies with its session, so one
- * still open when Toucan quit is a record no later event will ever name. A tool permission and a structured question set are one condition here, not
- * two - both are the agent waiting on an answer, and a chat stalled on either has to be findable
- * from a list (the phone's "needs approval" badge reads exactly this record).
+ * still open when Toucan quit is a record no later event will ever name. A tool permission and a
+ * structured question set are one condition here, not two - both are the agent waiting on an answer,
+ * and a chat stalled on either has to be findable from a list (the phone's "needs approval" badge
+ * reads exactly this record).
  */
 export function pendingRequestActions(
   previousRequestId: string | null,
