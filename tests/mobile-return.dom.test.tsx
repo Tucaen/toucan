@@ -91,6 +91,23 @@ describe('the chat list', () => {
     expect(screen.getByText('1 working')).toBeInTheDocument()
   })
 
+  test('a prompt that ended while the phone was away loses its badge with the first list back', async () => {
+    const waiting = workspace('Fix the parser', 'working')
+    Object.assign(waiting.chats[0], { unread: 1, attention: 'approval' })
+    render(<App />)
+    act(() => feed().join({ type: 'workspace', workspace: waiting }))
+    expect(screen.getByText('1 needs approval')).toBeInTheDocument()
+
+    await sleepAndReturn(LIVE_SOCKET_AWAY_MS)
+    assert.equal(PhoneSocket.to('/api/workspace').length, 2)
+    expect(screen.queryByText('1 needs approval')).not.toBeInTheDocument()
+    expect(screen.getByText('Fix the parser').closest('.project')).toHaveAttribute('data-stale')
+
+    act(() => feed().join(frame('Fix the parser', 'ready')))
+    expect(screen.queryByText(/needs approval/i)).not.toBeInTheDocument()
+    expect(screen.getByText('Fix the parser').closest('.project')).not.toHaveAttribute('data-stale')
+  })
+
   test('against a host without the live list it keeps polling', async () => {
     answer = () => Promise.resolve(new Response(JSON.stringify(workspace('Fix the parser', 'working'))))
     render(<App />)
