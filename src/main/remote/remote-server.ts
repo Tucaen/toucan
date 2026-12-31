@@ -13,6 +13,7 @@ import {
   type RemoteAccessAddress,
   type RemoteAccessSettings,
   type RemoteAccessState,
+  type RemoteChatSummary,
   type RemoteWorkspaceProjection,
   type RemoteWorkspaceSnapshot
 } from '../../shared/remote-access'
@@ -66,6 +67,7 @@ import {
   type RemoteRestartReply,
   type RemoteRestartWarning
 } from '../../shared/remote-app-update'
+import { parseRemotePing, type RemotePong, type RemoteWorkspaceFrame } from '../../shared/remote-live-socket'
 import { slimAgentEvent, slimTranscriptPage, slimTranscriptState } from '../../shared/remote-activity'
 import { transcriptPage, transcriptWindow, type RemoteTranscriptPage } from '../../shared/remote-transcript-page'
 import { catalogueOffers, type AgentModelCatalogue } from '../../shared/agent-model-catalogue'
@@ -111,7 +113,7 @@ import type { PushNotifications } from '../push/push-notifications'
  * location: a device on the tailnet is reachable, not trusted, so every `/api` request presents
  * the token as a bearer header and an unauthorized one learns nothing but `401`.
  *
- * Two smaller rules cover what the gate cannot. Every chat socket is pinged (`HEARTBEAT_MS`), so a
+ * Two smaller rules cover what the gate cannot. Every live socket is pinged (`HEARTBEAT_MS`), so a
  * phone that walked out of signal is reaped instead of holding a subscription and a shutdown; and
  * every refused upgrade is written to a socket this module listens to for `'error'` itself, since
  * Node has already removed its own by then.
@@ -234,6 +236,8 @@ export interface RemoteAccessServerOptions {
    * phone is actually served with.
    */
   heartbeatMs?: number
+  /** How often orchestration state is re-read for live chat lists. Injectable for tests only. */
+  orchestrationRefreshMs?: number
 }
 
 /**
@@ -334,16 +338,23 @@ const CLOSE_SESSION_RETIRED = 4001
 const CLOSE_UNAUTHORIZED = 1008
 
 /**
- * How long a chat socket may go without answering a ping before it is torn down.
+ * How long a live socket may go without answering a ping before it is torn down.
  *
  * A phone that walks out of signal never closes its socket: TCP has nothing to report, so the
- * subscription and the `chatSockets` entry survive the reader by however long the OS takes to give
+ * subscription and the `liveSockets` entry survive the reader by however long the OS takes to give
  * up - and until then `stop()` waits on a connection with nobody behind it, which is the settings
  * dialog sitting in "Applying". A ping the peer cannot answer is the only way to tell that apart
  * from a reader who is simply quiet, and 30s is short enough to make quitting prompt while being
  * far longer than any real round trip over a tailnet.
  */
 const HEARTBEAT_MS = 30_000
+
+/**
+ * How often orchestration state is re-read while a phone has the live chat list open. Main's own
+ * records announce nothing to this module, so this is a poll - the cadence phones polled the whole
+ * workspace at before the list went live, and one read for all of them.
+ */
+const ORCHESTRATION_REFRESH_MS = 3_000
 
 const UNAUTHORIZED_BODY = JSON.stringify({ error: 'unauthorized' })
 
@@ -451,31 +462,45 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     })
   }
 
+  type OrchestrationFold = Pick<RemoteChatSummary, 'spawnCheckpoint' | 'openQuestions'>
+
+  /** What each orchestrator last reported, so a live list can be sent without waiting on a read. */
+  let orchestrationFolds: ReadonlyMap<string, OrchestrationFold> = new Map()
+
   /**
-   * The published projection with each orchestrator's spawn checkpoint and open pinned questions
-   * folded in. Read per request from main's own records, because the projection is the renderer's
-   * answer and neither is the canvas's to know. A failed read costs that chat its button or strip,
-   * never the whole workspace.
+   * Each orchestrator's spawn checkpoint and open pinned questions, read from main's own records
+   * because the projection is the renderer's answer and neither is the canvas's to know. A failed
+   * read costs that chat its button or strip, never the whole workspace.
    */
-  const workspaceWithOrchestrations = async (): Promise<RemoteWorkspaceSnapshot> => {
+  const readOrchestrationFolds = async (): Promise<ReadonlyMap<string, OrchestrationFold>> => {
     const orchestration = options.orchestration
-    if (!orchestration || !snapshot.chats.some((chat) => chat.orchestrator)) return snapshot
-    const chats = await Promise.all(
-      snapshot.chats.map(async (chat) => {
-        if (!chat.orchestrator) return chat
-        const [spawnCheckpoint, openQuestions] = await Promise.all([
-          orchestration.checkpoint(chat.id).catch(() => undefined),
-          orchestration.openQuestions?.(chat.id).catch(() => undefined)
-        ])
-        return {
-          ...chat,
-          ...(spawnCheckpoint ? { spawnCheckpoint } : {}),
-          ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {})
-        }
-      })
+    if (!orchestration) return orchestrationFolds
+    const folds = await Promise.all(
+      snapshot.chats
+        .filter((chat) => chat.orchestrator)
+        .map(async (chat): Promise<[string, OrchestrationFold]> => {
+          const [spawnCheckpoint, openQuestions] = await Promise.all([
+            orchestration.checkpoint(chat.id).catch(() => undefined),
+            orchestration.openQuestions?.(chat.id).catch(() => undefined)
+          ])
+          return [
+            chat.id,
+            {
+              ...(spawnCheckpoint ? { spawnCheckpoint } : {}),
+              ...(openQuestions && openQuestions.length > 0 ? { openQuestions } : {})
+            }
+          ]
+        })
     )
-    return { ...snapshot, chats }
+    orchestrationFolds = new Map(folds)
+    return orchestrationFolds
   }
+
+  /** The published projection with that orchestration state folded in. */
+  const foldedWorkspace = (folds: ReadonlyMap<string, OrchestrationFold>): RemoteWorkspaceSnapshot =>
+    folds.size === 0
+      ? snapshot
+      : { ...snapshot, chats: snapshot.chats.map((chat) => ({ ...chat, ...folds.get(chat.id) })) }
 
   /** `POST /api/chats/:id/close`. Gated on the projection like every chat-addressed call. */
   const closeChat = async (request: IncomingMessage, response: ServerResponse, chatId: string): Promise<void> => {
@@ -887,7 +912,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
         send(request, response, 204, null)
         return
       case 'workspace':
-        send(request, response, 200, JSON.stringify(await workspaceWithOrchestrations()), {
+        send(request, response, 200, JSON.stringify(foldedWorkspace(await readOrchestrationFolds())), {
           'content-type': 'application/json; charset=utf-8'
         })
         return
@@ -959,12 +984,111 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
   }
 
   /**
-   * The chat sockets. `noServer` because the pairing gate must run before the WebSocket handshake
+   * The live sockets. `noServer` because the pairing gate must run before the WebSocket handshake
    * is even attempted; the accepted subprotocol is pinned so a client that offered one gets back
    * the one this host actually speaks.
    */
-  const chatSockets = new Map<WebSocket, { answeredLastPing: boolean }>()
+  const liveSockets = new Map<WebSocket, { answeredLastPing: boolean }>()
   let heartbeat: ReturnType<typeof setInterval> | null = null
+
+  /**
+   * What every live socket gets whatever it carries: a place in the heartbeat, in the shutdown and in
+   * the token's revocation, and an answer to the page's own `ping` - which reads and drives nothing,
+   * so it is answered even for a chat that has since been unlisted. Everything else is `receive`'s.
+   */
+  const adoptSocket = (connection: WebSocket, receive: (raw: string | null) => void, closed: () => void): void => {
+    liveSockets.set(connection, { answeredLastPing: true })
+    // A pong is the only evidence the peer is still there, so it is the one thing that resets the
+    // flag the sweep below reads. `ws` answers a ping itself, so nothing on the client had to change.
+    connection.on('pong', () => {
+      const liveness = liveSockets.get(connection)
+      if (liveness) liveness.answeredLastPing = true
+    })
+    connection.on('message', (data) => {
+      const raw = frameText(data)
+      const ping = parseRemotePing(raw)
+      if (ping) sendPong(connection, ping.id)
+      else receive(raw)
+    })
+    connection.on('close', () => {
+      liveSockets.delete(connection)
+      closed()
+    })
+    connection.on('error', () => {
+      /* 'close' always follows; the socket is retired there. */
+    })
+  }
+
+  /** Without an id this is the greeting that tells a client this host answers pings at all. */
+  const sendPong = (connection: WebSocket, id?: string): void => {
+    const pong: RemotePong = { type: 'pong', ...(id === undefined ? {} : { id }) }
+    if (connection.readyState === connection.OPEN) connection.send(JSON.stringify(pong))
+  }
+
+  /**
+   * The live chat lists. Statuses are why a phone opens the list, so a frame never waits: it is sent
+   * from the published projection and the orchestration state already known, and state read later
+   * follows as another frame. One frame is in flight per phone - whatever changes meanwhile collapses
+   * into the next - so a slow or dead link is owed the present, never a backlog of the past.
+   */
+  const workspaceFeeds = new Map<WebSocket, { sent: string | null; sending: boolean }>()
+  let orchestrationRefresh: ReturnType<typeof setInterval> | null = null
+  let refreshingOrchestrations = false
+
+  const pushWorkspace = (connection: WebSocket): void => {
+    const feed = workspaceFeeds.get(connection)
+    if (!feed || feed.sending || connection.readyState !== connection.OPEN) return
+    const message: RemoteWorkspaceFrame = { type: 'workspace', workspace: foldedWorkspace(orchestrationFolds) }
+    const frame = JSON.stringify(message)
+    if (frame === feed.sent) return
+    feed.sent = frame
+    feed.sending = true
+    connection.send(frame, () => {
+      feed.sending = false
+      pushWorkspace(connection)
+    })
+  }
+
+  const pushWorkspaces = (): void => {
+    for (const connection of [...workspaceFeeds.keys()]) pushWorkspace(connection)
+  }
+
+  /** One read at a time: a record that hangs costs the lists its freshness, never their statuses. */
+  const refreshOrchestrations = async (): Promise<void> => {
+    if (refreshingOrchestrations || !options.orchestration) return
+    refreshingOrchestrations = true
+    try {
+      await readOrchestrationFolds()
+    } finally {
+      refreshingOrchestrations = false
+    }
+    pushWorkspaces()
+  }
+
+  const attachWorkspaceSocket = (connection: WebSocket): void => {
+    workspaceFeeds.set(connection, { sent: null, sending: false })
+    adoptSocket(
+      connection,
+      () => {
+        /* The list is read-only: a frame that is not a ping asks for nothing this socket does. */
+      },
+      () => {
+        workspaceFeeds.delete(connection)
+        if (workspaceFeeds.size > 0 || !orchestrationRefresh) return
+        clearInterval(orchestrationRefresh)
+        orchestrationRefresh = null
+      }
+    )
+    pushWorkspace(connection)
+    sendPong(connection)
+    void refreshOrchestrations()
+    if (orchestrationRefresh || !options.orchestration) return
+    orchestrationRefresh = setInterval(
+      () => void refreshOrchestrations(),
+      options.orchestrationRefreshMs ?? ORCHESTRATION_REFRESH_MS
+    )
+    orchestrationRefresh.unref?.()
+  }
 
   /**
    * The phone's outbox (see `remote-prompt-queue.ts`). A prompt sent while the session works waits
@@ -1191,13 +1315,6 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     chats: Pick<AgentEventBroker, 'subscribe' | 'snapshot'>,
     chatId: string
   ): void => {
-    chatSockets.set(connection, { answeredLastPing: true })
-    // A pong is the only evidence the peer is still there, so it is the one thing that resets the
-    // flag the sweep below reads. `ws` answers a ping itself, so nothing on the client had to change.
-    connection.on('pong', () => {
-      const liveness = chatSockets.get(connection)
-      if (liveness) liveness.answeredLastPing = true
-    })
     const deliver = (message: RemoteChatServerMessage): void => {
       if (connection.readyState === connection.OPEN) connection.send(JSON.stringify(message))
     }
@@ -1228,18 +1345,16 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     queueWatchers.set(chatId, watchers)
     const waiting = promptQueue.list(chatId)
     if (waiting.length > 0) deliver({ type: 'queue', items: waiting })
-    connection.on('message', (data) => {
-      void handleChatFrame(chatId, frameText(data), deliver)
-    })
-    connection.on('close', () => {
-      watchers.delete(deliver)
-      if (watchers.size === 0) queueWatchers.delete(chatId)
-      subscription.unsubscribe()
-      chatSockets.delete(connection)
-    })
-    connection.on('error', () => {
-      /* 'close' always follows; the subscription is retired there. */
-    })
+    sendPong(connection)
+    adoptSocket(
+      connection,
+      (raw) => void handleChatFrame(chatId, raw, deliver),
+      () => {
+        watchers.delete(deliver)
+        if (watchers.size === 0) queueWatchers.delete(chatId)
+        subscription.unsubscribe()
+      }
+    )
   }
 
   /**
@@ -1272,6 +1387,10 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       return
     }
     const route = resolveRemoteSocketRoute(request.url)
+    if (route.kind === 'workspace') {
+      socketServer.handleUpgrade(request, socket, head, attachWorkspaceSocket)
+      return
+    }
     // The published projection is the authority on what a phone may open: a chat the desktop does
     // not list is not joinable, which also keeps unknown ids from minting ghost broker channels.
     const chats = options.chats
@@ -1282,13 +1401,13 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     socketServer.handleUpgrade(request, socket, head, (connection) => attachChatSocket(connection, chats, route.chatId))
   }
 
-  const closeChatSockets = (code: number, reason: string): void => {
-    for (const connection of [...chatSockets.keys()]) connection.close(code, reason)
+  const closeLiveSockets = (code: number, reason: string): void => {
+    for (const connection of [...liveSockets.keys()]) connection.close(code, reason)
   }
 
   /** The same sweep without the handshake, for the peers that cannot complete one. */
-  const dropChatSockets = (): void => {
-    for (const connection of [...chatSockets.keys()]) connection.terminate()
+  const dropLiveSockets = (): void => {
+    for (const connection of [...liveSockets.keys()]) connection.terminate()
   }
 
   /**
@@ -1297,8 +1416,8 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
    * with a peer that has just proved it cannot make one - `ws` would wait out its own 30s timeout
    * and everything queued behind the socket would wait with it.
    */
-  const sweepChatSockets = (): void => {
-    for (const [connection, liveness] of [...chatSockets]) {
+  const sweepLiveSockets = (): void => {
+    for (const [connection, liveness] of [...liveSockets]) {
       if (!liveness.answeredLastPing) {
         connection.terminate()
         continue
@@ -1318,12 +1437,12 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     }
     if (!running) return
     // `Server.close` waits for open connections and does not know about upgraded sockets at all,
-    // so the chat sockets are dropped first rather than left to strand the shutdown. Dropped, not
+    // so the live sockets are dropped first rather than left to strand the shutdown. Dropped, not
     // closed: a phone that lost signal would never answer the close handshake, and this promise is
     // what the settings dialog and the quit path are both waiting on. The client cannot tell the
     // difference that matters anyway - every drop is classified by one authenticated probe, and a
     // host that is going down fails that probe however politely its sockets were retired.
-    dropChatSockets()
+    dropLiveSockets()
     await new Promise<void>((resolve) => running.close(() => resolve()))
   }
 
@@ -1359,7 +1478,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
         error = undefined
         // Started with the listener and cleared by `stop`, so a sweep can never outlive the sockets
         // it was pinging. Unreferenced: a heartbeat is not a reason for the process to stay up.
-        heartbeat = setInterval(sweepChatSockets, options.heartbeatMs ?? HEARTBEAT_MS)
+        heartbeat = setInterval(sweepLiveSockets, options.heartbeatMs ?? HEARTBEAT_MS)
         heartbeat.unref?.()
         // A later failure must not leave the state claiming to listen, so the long-lived handler
         // replaces the startup one rather than sharing it.
@@ -1405,10 +1524,10 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
     },
     regenerateToken(): Promise<RemoteAccessState> {
       // The old token stops being accepted the moment the store holds a new one, and every live
-      // chat socket was authorized by that old token, so each one is closed rather than left
+      // socket was authorized by that old token, so each one is closed rather than left
       // reading a session its holder is no longer allowed to see.
       options.store.regenerateToken()
-      closeChatSockets(CLOSE_UNAUTHORIZED, 'token regenerated')
+      closeLiveSockets(CLOSE_UNAUTHORIZED, 'token regenerated')
       // A subscription was registered by a paired phone; with the pairing gone, so is the right to
       // be notified - a phone that re-pairs turns notifications on again.
       options.push?.clear()
@@ -1418,6 +1537,7 @@ export function createRemoteAccessServer(options: RemoteAccessServerOptions): Re
       // The host stamps the clock, so a client can tell how fresh the list is without trusting a
       // timestamp that travelled through the renderer.
       snapshot = { ...projection, updatedAt: now() }
+      pushWorkspaces()
     },
     workspace: () => snapshot,
     queuedPromptCount: () => snapshot.chats.reduce((sum, chat) => sum + promptQueue.list(chat.id).length, 0),

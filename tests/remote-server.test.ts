@@ -34,6 +34,7 @@ import type { AgentEvent, ProviderUsageReport } from '../src/shared/agent'
 import type { AgentModelCatalogue } from '../src/shared/agent-model-catalogue'
 import type { AppUpdateSnapshot } from '../src/shared/app-update'
 import type { RemoteRestartWarning } from '../src/shared/remote-app-update'
+import { parseRemotePong, parseRemoteWorkspaceFrame } from '../src/shared/remote-live-socket'
 import { agentTranscriptEntryKey, foldAgentEvent, type AgentTranscriptState } from '../src/shared/agent-transcript'
 import { REMOTE_CHAT_PAGE_ENTRIES } from '../src/shared/remote-transcript-page'
 import {
@@ -111,6 +112,7 @@ function harness(
     transcriber?: { transcribe: (audio: Float32Array) => Promise<RemoteTranscriptionResult> }
     files?: (path: string) => Promise<RemoteFileRead>
     heartbeatMs?: number
+    orchestrationRefreshMs?: number
     history?: RemoteHistory
     addresses?: RemoteAccessAddress[]
   } = {}
@@ -142,7 +144,8 @@ function harness(
     ...(options.usage ? { usage: options.usage } : {}),
     ...(options.transcriber ? { transcriber: options.transcriber } : {}),
     ...(options.files ? { files: options.files } : {}),
-    ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs })
+    ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
+    ...(options.orchestrationRefreshMs === undefined ? {} : { orchestrationRefreshMs: options.orchestrationRefreshMs })
   })
   running.push(server)
 
@@ -424,6 +427,8 @@ function connectChat(port: number, chatId: string, auth: { header?: string; prot
   const queue: RemoteChatServerMessage[] = []
   const waiting: ((message: RemoteChatServerMessage) => void)[] = []
   socket.on('message', (data: Buffer) => {
+    // Liveness traffic belongs to every socket and to no chat; its own tests are further down.
+    if (parseRemotePong(data.toString('utf8'))) return
     const message = parseRemoteChatServerMessage(data.toString('utf8'))
     assert.ok(message, 'the host sent an unparsable frame')
     const waiter = waiting.shift()
@@ -2209,6 +2214,7 @@ describe('slim tool activity on a chat socket', () => {
     const frames: RemoteChatServerMessage[] = []
     const waiting: ((message: RemoteChatServerMessage) => void)[] = []
     socket.on('message', (data: Buffer) => {
+      if (parseRemotePong(data.toString('utf8'))) return
       const message = parseRemoteChatServerMessage(data.toString('utf8'))
       assert.ok(message)
       const waiter = waiting.shift()
@@ -3061,4 +3067,132 @@ test('a reopened history conversation joins the normal paged transcript and can 
   assert.equal((await verdict(socket)).ok, true)
   assert.deepEqual(sessions.prompts, [{ chatId: 'chat-1', text: 'Continue this conversation' }])
   socket.close()
+})
+
+/**
+ * The live chat list and the liveness question every socket answers (#2): what lets a phone that slept
+ * see current statuses at once, instead of after its browser has given up on a dead connection.
+ */
+interface RawSocket {
+  /** The next frame that `accept` recognizes; anything before it is dropped. */
+  next<T>(accept: (raw: string) => T | null): Promise<T>
+  send(frame: object): void
+  closed: Promise<number>
+}
+
+async function openSocket(port: number, path: string, token: string): Promise<RawSocket> {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, [REMOTE_CHAT_PROTOCOL, remoteChatBearerProtocol(token)])
+  const frames: string[] = []
+  let wake = (): void => {}
+  socket.on('message', (data: Buffer) => {
+    frames.push(data.toString('utf8'))
+    wake()
+  })
+  const closed = new Promise<number>((resolve) => socket.on('close', resolve))
+  await new Promise((resolve, reject) => {
+    socket.on('open', resolve)
+    socket.on('error', reject)
+  })
+  return {
+    async next(accept) {
+      for (;;) {
+        while (frames.length > 0) {
+          const accepted = accept(frames.shift()!)
+          if (accepted !== null) return accepted
+        }
+        await new Promise<void>((resolve) => (wake = resolve))
+      }
+    },
+    send: (frame) => socket.send(JSON.stringify(frame)),
+    closed
+  }
+}
+
+const ORCHESTRATED_PROJECTION: RemoteWorkspaceProjection = {
+  ...CHAT_PROJECTION,
+  chats: CHAT_PROJECTION.chats.map((chat) => ({ ...chat, orchestrator: true as const }))
+}
+
+describe('the live chat list', () => {
+  test('is sent on join and again on every change, without being asked', async () => {
+    const { server, store } = harness()
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(CHAT_PROJECTION)
+
+    const socket = await openSocket(server.state().boundPort!, '/api/workspace', store.read().token)
+    assert.equal((await socket.next(parseRemoteWorkspaceFrame)).chats[0]!.id, 'chat-1')
+
+    server.publishWorkspace({ ...CHAT_PROJECTION, chats: [{ ...CHAT_PROJECTION.chats[0]!, status: 'working' }] })
+    assert.equal((await socket.next(parseRemoteWorkspaceFrame)).chats[0]!.status, 'working')
+  })
+
+  test('does not wait for orchestration state: statuses arrive while that read hangs', async () => {
+    const { server, store } = harness({
+      orchestration: {
+        checkpoint: () => new Promise(() => {}),
+        continueSpawns: async () => ({ ok: true })
+      }
+    })
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(ORCHESTRATED_PROJECTION)
+
+    const socket = await openSocket(server.state().boundPort!, '/api/workspace', store.read().token)
+    assert.equal((await socket.next(parseRemoteWorkspaceFrame)).chats.length, ORCHESTRATED_PROJECTION.chats.length)
+    server.publishWorkspace({
+      ...ORCHESTRATED_PROJECTION,
+      chats: [{ ...ORCHESTRATED_PROJECTION.chats[0]!, status: 'working' }]
+    })
+    assert.equal((await socket.next(parseRemoteWorkspaceFrame)).chats[0]!.status, 'working')
+  })
+
+  test('follows with orchestration state, and again when that changes with the canvas standing still', async () => {
+    let checkpoint: { used: number; budget: number } | undefined = { used: 20, budget: 20 }
+    const { server, store } = harness({
+      orchestrationRefreshMs: 20,
+      orchestration: { checkpoint: async () => checkpoint, continueSpawns: async () => ({ ok: true }) }
+    })
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(ORCHESTRATED_PROJECTION)
+
+    const socket = await openSocket(server.state().boundPort!, '/api/workspace', store.read().token)
+    const reported = (raw: string): { used: number; budget: number } | null =>
+      parseRemoteWorkspaceFrame(raw)?.chats[0]?.spawnCheckpoint ?? null
+    assert.deepEqual(await socket.next(reported), { used: 20, budget: 20 })
+
+    checkpoint = undefined
+    await socket.next((raw) => {
+      const workspace = parseRemoteWorkspaceFrame(raw)
+      return workspace && workspace.chats[0]!.spawnCheckpoint === undefined ? workspace : null
+    })
+  })
+
+  test('is behind the pairing token, and closes when that token is regenerated', async () => {
+    const { server, store } = harness()
+    await server.applySettings({ enabled: true, port: await freePort() })
+    server.publishWorkspace(CHAT_PROJECTION)
+    const port = server.state().boundPort!
+
+    await assert.rejects(openSocket(port, '/api/workspace', 'not-the-token'), /401/)
+
+    const socket = await openSocket(port, '/api/workspace', store.read().token)
+    await socket.next(parseRemoteWorkspaceFrame)
+    await server.regenerateToken()
+    assert.equal(await socket.closed, 1008)
+  })
+})
+
+describe('asking a socket whether it is still there', () => {
+  test.each(['/api/workspace', '/api/chats/chat-1'])(
+    '%s greets with a pong and answers each ping by its id',
+    async (path) => {
+      const { server, store } = harness({ chats: createAgentEventBroker() })
+      await server.applySettings({ enabled: true, port: await freePort() })
+      server.publishWorkspace(CHAT_PROJECTION)
+
+      const socket = await openSocket(server.state().boundPort!, path, store.read().token)
+      assert.deepEqual(await socket.next(parseRemotePong), { type: 'pong' })
+      socket.send({ type: 'ping', id: 'p1' })
+      assert.deepEqual(await socket.next(parseRemotePong), { type: 'pong', id: 'p1' })
+    }
+  )
 })
