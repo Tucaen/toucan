@@ -5,6 +5,7 @@
  * derives which project the sidebar follows from the canvas selection (`projectOfSelection`).
  */
 import { ORCHESTRATOR_ROLE } from '../../shared/orchestration'
+import { pathIdentity } from '../../shared/paths'
 import {
   ticketWorktreeOwners as sharedTicketWorktreeOwners,
   type OwnershipNode
@@ -12,12 +13,24 @@ import {
 import type { TerminalKind, TerminalLiveness } from '../../shared/terminal'
 import {
   isChatCanvasNode,
+  isFileCanvasNode,
   isTerminalCanvasNode,
   isWorktreeCanvasNode,
   sessionNodeStatus,
   type CanvasNode,
   type TerminalNodeStatus
 } from './canvas-workspace'
+import { fileNodeName } from './file-node'
+
+/** One open file node. */
+export interface SidebarFileRow {
+  id: string
+  name: string
+  path: string
+  /** Set when another file of the same name is in the same list: the folder tail that tells them apart. */
+  hint?: string
+  selected: boolean
+}
 
 export interface SidebarSessionRow {
   id: string
@@ -55,20 +68,32 @@ export interface SidebarWorktreeRow {
   attachedNodeCount: number
   /** The sessions attached to this worktree, in canvas order; they are listed under it, not the project. */
   sessions: SidebarSessionRow[]
+  /** The files open on this worktree's canvas, in canvas order. Not attached: `attachedNodeCount` skips them. */
+  files: SidebarFileRow[]
 }
 
 export interface SidebarProjectSummary {
   /** Sessions not attached to any listed worktree. */
   sessions: SidebarSessionRow[]
+  /** Open files on no listed worktree. */
+  files: SidebarFileRow[]
   /** The worktrees no orchestrator owns; an owned one is under its orchestrator's `ticketWorktrees`. */
   worktrees: SidebarWorktreeRow[]
-  /** Sessions plus worktrees - what the locate button counts and the remove button guards on. */
+  /** Sessions, files and worktrees - what the locate button counts and the remove button guards on. */
   nodeCount: number
   /** Every session node id, worktree ones included, for counting and describing unread records. */
   sessionNodeIds: string[]
 }
 
-const EMPTY_SUMMARY: SidebarProjectSummary = { sessions: [], worktrees: [], nodeCount: 0, sessionNodeIds: [] }
+const emptySummary = (): SidebarProjectSummary => ({
+  sessions: [],
+  files: [],
+  worktrees: [],
+  nodeCount: 0,
+  sessionNodeIds: []
+})
+
+const EMPTY_SUMMARY = emptySummary()
 
 /** A project with no nodes still renders a row, so a missing summary reads as an empty one. */
 export function sidebarSummaryFor(
@@ -112,6 +137,35 @@ export function ticketWorktreeOwners(nodes: readonly CanvasNode[]): Map<string, 
 }
 
 /**
+ * Gives files that share a name the shortest run of parent folders no other of them ends in. Its
+ * first folder is the one that differs, so truncating the hint from the end keeps it readable.
+ */
+function hintDuplicateNames(rows: SidebarFileRow[]): void {
+  const byName = new Map<string, SidebarFileRow[]>()
+  for (const row of rows) {
+    const key = row.name.toLowerCase()
+    byName.set(key, [...(byName.get(key) ?? []), row])
+  }
+  const folders = (path: string): string[] => path.split(/[\\/]/).filter(Boolean).slice(0, -1)
+  for (const namesakes of byName.values()) {
+    for (const row of namesakes) {
+      const others = namesakes.filter((other) => pathIdentity(other.path) !== pathIdentity(row.path))
+      if (others.length === 0) continue
+      const own = folders(row.path)
+      const tail = (segments: string[], length: number): string => segments.slice(-length).join('/')
+      let length = 1
+      while (
+        length < own.length &&
+        others.some((other) => tail(folders(other.path), length).toLowerCase() === tail(own, length).toLowerCase())
+      ) {
+        length += 1
+      }
+      row.hint = tail(own, length) || '/'
+    }
+  }
+}
+
+/**
  * Per-project summaries. Worktrees spawned for an orchestrator's ticket sessions are nested under
  * that orchestrator's session row (`ticketWorktrees`) instead of listed beside every other
  * worktree; everything else is listed exactly as before. Counts do not change: a nested row is
@@ -125,7 +179,7 @@ export function projectSidebarSummaries(
   const summaryOf = (projectId: string): SidebarProjectSummary => {
     const existing = summaries.get(projectId)
     if (existing) return existing
-    const created: SidebarProjectSummary = { sessions: [], worktrees: [], nodeCount: 0, sessionNodeIds: [] }
+    const created = emptySummary()
     summaries.set(projectId, created)
     return created
   }
@@ -143,7 +197,8 @@ export function projectSidebarSummaries(
       concealed: node.data.concealed === true,
       ticket: false,
       attachedNodeCount: node.data.attachedNodeCount,
-      sessions: []
+      sessions: [],
+      files: []
     }
     summary.worktrees.push(row)
     worktreeRows.set(node.data.worktreeId, row)
@@ -169,6 +224,19 @@ export function projectSidebarSummaries(
     summary.sessionNodeIds.push(node.id)
     summary.nodeCount += 1
   }
+  for (const node of nodes) {
+    if (!isFileCanvasNode(node)) continue
+    const summary = summaryOf(node.data.projectId)
+    const list = (node.data.worktreeId && worktreeRows.get(node.data.worktreeId)) || summary
+    list.files.push({
+      id: node.id,
+      name: fileNodeName(node.data.path),
+      path: node.data.path,
+      selected: node.selected ?? false
+    })
+    summary.nodeCount += 1
+  }
+  for (const list of [...summaries.values(), ...worktreeRows.values()]) hintDuplicateNames(list.files)
   // In canvas order, so an orchestrator lists its worktrees the way the top level would.
   const owners = ticketWorktreeOwners(nodes)
   const nested = new Set<SidebarWorktreeRow>()

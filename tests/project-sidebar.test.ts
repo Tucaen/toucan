@@ -1,10 +1,13 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'vitest'
 import {
+  changeFileCanvasNodePath,
   concealedWorktreeNode,
+  createFileCanvasNode,
   createSessionCanvasNode,
   createWorktreeCanvasNode,
   type CanvasNode,
+  type FileCanvasNode,
   type TerminalCanvasNode,
   type WorktreeCanvasNode
 } from '../src/renderer/src/canvas-workspace'
@@ -290,4 +293,78 @@ test('a ticket worktree row is marked for the eye, and says whether it is concea
     chatIn('ticket-chat', TOUCAN, { in: ticket, orchestratedBy: 'orch' })
   ])
   assert.equal(shown.sessions[0].ticketWorktrees[0].concealed, false)
+})
+
+const fileCallbacks = { onViewModeChange: noop, onRequestFilePath: async () => null, onPathChange: noop }
+
+function file(
+  id: string,
+  path: string,
+  options: { in?: WorktreeCanvasNode; project?: WorkspaceProject } = {}
+): FileCanvasNode {
+  return createFileCanvasNode(
+    { id, path, position: { x: 0, y: 0 }, worktreeId: options.in?.data.worktreeId },
+    options.project ?? TOUCAN,
+    fileCallbacks
+  )
+}
+
+const fileRows = (rows: SidebarProjectSummary['files']): [string, string | undefined][] =>
+  rows.map((row) => [row.name, row.hint])
+
+test('open files are listed under their project or worktree, and counted as its nodes', () => {
+  const home = worktree('home', TOUCAN)
+  const summary = summaryOf([
+    file('inside', 'D:\\Worktrees\\home\\notes.md', { in: home }),
+    home,
+    { ...file('top', 'D:\\Development\\toucan\\README.md'), selected: true },
+    file('elsewhere', 'D:\\Development\\other\\README.md', { project: OTHER })
+  ])
+  assert.deepEqual(summary.files, [
+    { id: 'top', name: 'README.md', path: 'D:\\Development\\toucan\\README.md', selected: true }
+  ])
+  assert.deepEqual(
+    summary.worktrees[0].files.map((row) => row.id),
+    ['inside']
+  )
+  assert.equal(summary.nodeCount, 3)
+  // A file is shown on a worktree's canvas, never attached to it, and has nothing unread.
+  assert.equal(summary.worktrees[0].attachedNodeCount, home.data.attachedNodeCount)
+  assert.deepEqual(summary.sessionNodeIds, [])
+})
+
+test('a file whose worktree is gone is listed under the project', () => {
+  const gone = worktree('gone', TOUCAN)
+  assert.deepEqual(
+    summaryOf([file('a', '/repo/a.md', { in: gone })]).files.map((row) => row.id),
+    ['a']
+  )
+})
+
+test('files of one name in one list carry the shortest folder tail that tells them apart', () => {
+  const summary = summaryOf([
+    file('root', 'D:\\Development\\toucan\\index.ts'),
+    file('main', 'D:\\Development\\toucan\\src\\main\\index.ts'),
+    file('test', 'D:\\Development\\toucan\\tests\\main\\Index.ts'),
+    file('alone', 'D:\\Development\\toucan\\package.json')
+  ])
+  assert.deepEqual(fileRows(summary.files), [
+    ['index.ts', 'toucan'],
+    ['index.ts', 'src/main'],
+    ['Index.ts', 'tests/main'],
+    ['package.json', undefined]
+  ])
+})
+
+test('one file opened twice needs no folder to tell it from itself', () => {
+  const summary = summaryOf([file('a', '/repo/a.md'), file('b', '/repo/a.md')])
+  assert.deepEqual(fileRows(summary.files), [
+    ['a.md', undefined],
+    ['a.md', undefined]
+  ])
+})
+
+test('a file row follows its node to another file', () => {
+  const nodes = changeFileCanvasNodePath([file('a', '/repo/a.md')], 'a', '/repo/b.md')
+  assert.deepEqual(fileRows(summaryOf(nodes).files), [['b.md', undefined]])
 })

@@ -52,6 +52,8 @@ The full tour of what Toucan does today. The [README](../README.md) has the shor
   `Ctrl+P` file. A shortcut drops its node at the viewport centre and yields inside a terminal.
   Selecting or clicking a node makes its project the active one in the sidebar, so a shortcut
   opens in the project of the node being worked in.
+- Lists each project's open sessions, files and worktrees in the sidebar; clicking a row goes
+  to its node. Files that share a name also show the folder that tells them apart.
 - Runs Claude and Codex through provider-neutral ACP chat nodes with sign-in, approvals,
   model and effort controls, slash commands, Markdown, file attachments, and local voice
   dictation.

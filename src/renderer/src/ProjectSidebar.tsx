@@ -5,6 +5,7 @@ import {
   ClipboardList,
   Eye,
   EyeOff,
+  FileText,
   FolderPlus,
   GitBranch,
   GripVertical,
@@ -26,6 +27,7 @@ import { terminalLivenessLabels } from './terminal-liveness'
 import { groupDropTarget, projectDropTarget, sidebarRegions, type MeasuredRow } from './project-order'
 import {
   sidebarSummaryFor,
+  type SidebarFileRow,
   type SidebarProjectSummary,
   type SidebarSessionRow,
   type SidebarWorktreeRow
@@ -302,8 +304,29 @@ export function ProjectSidebar({
     )
   }
 
+  /** One open file, listed after the sessions of the project or worktree whose canvas shows it. */
+  const renderFileRow = (file: SidebarFileRow): JSX.Element => (
+    <button
+      type="button"
+      className={`project-node-row ${file.selected ? 'selected' : ''}`}
+      key={file.id}
+      data-kind="file"
+      title={`Focus ${file.name}\n${file.path}`}
+      onClick={(event) => {
+        event.stopPropagation()
+        intents.focusNode(file.id)
+      }}
+    >
+      <span className="project-node-kind">
+        <FileText aria-hidden="true" />
+      </span>
+      <span className="project-node-name">{file.name}</span>
+      {file.hint !== undefined && <span className="project-node-file-hint">{file.hint}</span>}
+    </button>
+  )
+
   /**
-   * One worktree row and its sessions, the same whether top-level or nested under an orchestrator.
+   * One worktree row and its sessions and files, the same whether top-level or nested under an orchestrator.
    * A ticket worktree - or any kept off the canvas - carries an eye where the count would be: the
    * row is where it lives, and the eye brings it onto the canvas or takes it off again. A session
    * in it that needs the human lights the eye up, so a prompt is not lost with the node out of view.
@@ -373,8 +396,11 @@ export function ProjectSidebar({
         ) : (
           row
         )}
-        {worktree.sessions.length > 0 && (
-          <div className="project-node-list project-worktree-sessions">{worktree.sessions.map(renderSessionRow)}</div>
+        {(worktree.sessions.length > 0 || worktree.files.length > 0) && (
+          <div className="project-node-list project-worktree-sessions">
+            {worktree.sessions.map(renderSessionRow)}
+            {worktree.files.map(renderFileRow)}
+          </div>
         )}
       </div>
     )
@@ -608,8 +634,11 @@ export function ProjectSidebar({
                         </div>
                       )}
 
-                      {!collapsed && summary.sessions.length > 0 && (
-                        <div className="project-node-list">{summary.sessions.map(renderSessionRow)}</div>
+                      {!collapsed && (summary.sessions.length > 0 || summary.files.length > 0) && (
+                        <div className="project-node-list">
+                          {summary.sessions.map(renderSessionRow)}
+                          {summary.files.map(renderFileRow)}
+                        </div>
                       )}
                     </div>
                   )

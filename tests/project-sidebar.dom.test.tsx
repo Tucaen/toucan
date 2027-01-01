@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import {
   ProjectSidebar,
@@ -214,6 +214,7 @@ describe('the unread pill', () => {
             ticketWorktrees: []
           }
         ],
+        files: [],
         worktrees: [],
         nodeCount: 2,
         sessionNodeIds: ['node-1', 'node-2']
@@ -265,6 +266,7 @@ describe('orchestrator-owned worktrees', () => {
     collapsed: false,
     concealed: true,
     ticket: true,
+    files: [],
     attachedNodeCount: 1,
     sessions: [
       {
@@ -288,7 +290,10 @@ describe('orchestrator-owned worktrees', () => {
     ticketWorktrees: [ticketWorktree]
   }
   const summaries = new Map<string, SidebarProjectSummary>([
-    [alpha.id, { sessions: [orchestrator], worktrees: [], nodeCount: 3, sessionNodeIds: ['orch', 'ticket-chat'] }]
+    [
+      alpha.id,
+      { sessions: [orchestrator], files: [], worktrees: [], nodeCount: 3, sessionNodeIds: ['orch', 'ticket-chat'] }
+    ]
   ])
 
   /** The orchestrator owning one ticket worktree, varied per test. */
@@ -298,6 +303,7 @@ describe('orchestrator-owned worktrees', () => {
         alpha.id,
         {
           sessions: [{ ...orchestrator, ticketWorktrees: [row] }],
+          files: [],
           worktrees: [],
           nodeCount: 3,
           sessionNodeIds: ['orch', 'ticket-chat']
@@ -397,6 +403,7 @@ describe('orchestrator-owned worktrees', () => {
           alpha.id,
           {
             sessions: [],
+            files: [],
             worktrees: [{ ...ticketWorktree, branch: 'feature/x', concealed: false, ticket: false }],
             nodeCount: 2,
             sessionNodeIds: ['ticket-chat']
@@ -425,6 +432,7 @@ describe('orchestrator-owned worktrees', () => {
               { ...orchestrator, ticketWorktrees: [], orchestrator: true },
               { ...orchestrator, id: 'plain', label: 'Plain chat', orchestrator: false, ticketWorktrees: [] }
             ],
+            files: [],
             worktrees: [],
             nodeCount: 2,
             sessionNodeIds: ['orch', 'plain']
@@ -448,6 +456,7 @@ describe('orchestrator-owned worktrees', () => {
           alpha.id,
           {
             sessions: [{ ...orchestrator, ticketWorktrees: [] }],
+            files: [],
             worktrees: [],
             nodeCount: 1,
             sessionNodeIds: ['orch']
@@ -457,5 +466,57 @@ describe('orchestrator-owned worktrees', () => {
     })
 
     expect(document.querySelector('.project-ticket-worktrees')).toBeNull()
+  })
+})
+
+describe('open files', () => {
+  const row = { id: 'file-1', name: 'index.ts', path: 'D:\\Alpha\\src\\index.ts', hint: 'src', selected: true }
+  const summaries = new Map<string, SidebarProjectSummary>([
+    [
+      alpha.id,
+      {
+        sessions: [],
+        files: [row],
+        worktrees: [
+          {
+            id: 'worktree:1',
+            branch: 'feature',
+            path: 'D:\\Worktrees\\feature',
+            selected: false,
+            collapsed: false,
+            concealed: false,
+            ticket: false,
+            attachedNodeCount: 0,
+            sessions: [],
+            files: [{ id: 'file-2', name: 'notes.md', path: 'D:\\Worktrees\\feature\\notes.md', selected: false }]
+          }
+        ],
+        nodeCount: 3,
+        sessionNodeIds: []
+      }
+    ]
+  ])
+
+  test('a file row names the file, its telling folder and its full path, and focuses its node', () => {
+    const intents = renderSidebar({ summaries })
+
+    const button = screen.getByText('index.ts').closest('button') as HTMLButtonElement
+    expect(button).toHaveClass('project-node-row', 'selected')
+    expect(button).toHaveAttribute('title', 'Focus index.ts\nD:\\Alpha\\src\\index.ts')
+    expect(within(button).getByText('src')).toBeInTheDocument()
+    expect(button.querySelector('.project-node-kind svg')).not.toBeNull()
+
+    fireEvent.click(button)
+    expect(intents.focusNode).toHaveBeenCalledWith('file-1')
+  })
+
+  test('a worktree lists its files under its own row, and the collapsed sidebar lists none', () => {
+    renderSidebar({ summaries })
+    const entry = screen.getByText('feature').closest('.project-worktree-entry') as HTMLElement
+    expect(within(entry).getByText('notes.md')).toBeInTheDocument()
+    cleanup()
+
+    renderSidebar({ summaries, collapsed: true })
+    expect(screen.queryByText('index.ts')).toBeNull()
   })
 })
