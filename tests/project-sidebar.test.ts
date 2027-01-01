@@ -364,7 +364,8 @@ test('one file opened twice needs no folder to tell it from itself', () => {
   ])
 })
 
-test('a file row follows its node to another file', () => {
+test('a file row follows its node to another file and goes with it', () => {
   const nodes = changeFileCanvasNodePath([file('a', '/repo/a.md')], 'a', '/repo/b.md')
   assert.deepEqual(fileRows(summaryOf(nodes).files), [['b.md', undefined]])
+  assert.equal(projectSidebarSummaries([], {}).has(TOUCAN.id), false)
 })

@@ -137,8 +137,8 @@ export function ticketWorktreeOwners(nodes: readonly CanvasNode[]): Map<string, 
 }
 
 /**
- * Gives files that share a name the shortest run of parent folders no other of them ends in. Its
- * first folder is the one that differs, so truncating the hint from the end keeps it readable.
+ * Gives files that share a name the shortest run of parent folders no other of them ends in. The
+ * run grows outwards, so its start is what was needed last and truncating its end keeps that.
  */
 function hintDuplicateNames(rows: SidebarFileRow[]): void {
   const byName = new Map<string, SidebarFileRow[]>()
@@ -227,8 +227,8 @@ export function projectSidebarSummaries(
   for (const node of nodes) {
     if (!isFileCanvasNode(node)) continue
     const summary = summaryOf(node.data.projectId)
-    const list = (node.data.worktreeId && worktreeRows.get(node.data.worktreeId)) || summary
-    list.files.push({
+    const owner = (node.data.worktreeId && worktreeRows.get(node.data.worktreeId)) || summary
+    owner.files.push({
       id: node.id,
       name: fileNodeName(node.data.path),
       path: node.data.path,
@@ -236,7 +236,7 @@ export function projectSidebarSummaries(
     })
     summary.nodeCount += 1
   }
-  for (const list of [...summaries.values(), ...worktreeRows.values()]) hintDuplicateNames(list.files)
+  for (const owner of [...summaries.values(), ...worktreeRows.values()]) hintDuplicateNames(owner.files)
   // In canvas order, so an orchestrator lists its worktrees the way the top level would.
   const owners = ticketWorktreeOwners(nodes)
   const nested = new Set<SidebarWorktreeRow>()

@@ -842,7 +842,7 @@ button.global-status-chip:hover {
   --kind-accent: #dce2ea;
 }
 
-/* Which folder a file is from, shown only beside a namesake; the name keeps the room it needs. */
+/* Which folder a file is from, shown only beside a namesake; never more than half the row. */
 .project-node-file-hint {
   flex: 0 1 auto;
   min-width: 0;
