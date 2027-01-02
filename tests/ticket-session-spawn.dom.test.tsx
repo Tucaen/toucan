@@ -47,7 +47,11 @@ const request: TicketSessionCanvasRequest = {
   prompt: '/implement #34 Spawn\n\n## Ticket contract'
 }
 
-async function render(agentOverrides: Partial<AgentApi> = {}, provider: AgentProvider = 'claude') {
+async function render(
+  agentOverrides: Partial<AgentApi> = {},
+  provider: AgentProvider = 'claude',
+  onVerdict?: (result: TicketSessionCanvasAnswer) => void
+) {
   let cleanupTicket: ((requestId: string, request: TicketCleanupRequest) => void) | null = null
   const cleanupResults: TicketCleanupResult[] = []
   let requestTicketSession: ((requestId: string, request: TicketSessionCanvasRequest) => void) | null = null
@@ -76,8 +80,10 @@ async function render(agentOverrides: Partial<AgentApi> = {}, provider: AgentPro
             requestTicketSession = null
           }
         },
-        completeTicketSession: (requestId: string, result: TicketSessionCanvasAnswer) =>
-          results.push({ requestId, result }),
+        completeTicketSession: (requestId: string, result: TicketSessionCanvasAnswer) => {
+          results.push({ requestId, result })
+          onVerdict?.(result)
+        },
         progressTicketSession: (requestId: string, reported: TicketSessionProgress) =>
           progress.push({ requestId, progress: reported }),
         onCancelTicketSession: (callback: typeof cancelTicketSession) => {
@@ -316,6 +322,28 @@ describe('a ticket session requested by an orchestrator', () => {
     expect(results).toHaveLength(0)
   })
 
+  test('a session that comes up the moment main cancels it never takes the ticket prompt', async () => {
+    let ticketNodeId = ''
+    const { agent, start, cancel } = await render({
+      create: vi.fn(async (created: AgentCreateRequest) => {
+        if (created.cwd !== request.worktree.path) {
+          return { ok: true, status: 'ready' as const, sessionId: `conversation-${created.id}` }
+        }
+        ticketNodeId = created.id
+        return new Promise<never>(() => undefined)
+      })
+    })
+    start('ticket-1')
+    await waitFor(() => expect(ticketNodeId).not.toBe(''))
+
+    await act(async () => {
+      cancel(ticketNodeId)
+      agent.emit(ticketNodeId, { type: 'status', status: 'ready' })
+    })
+    await waitFor(() => expect(agent.api.kill).toHaveBeenCalledWith(ticketNodeId))
+    expect(vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === ticketNodeId)).toHaveLength(0)
+  })
+
   // A Codex session has no conversation id until it opens, so one stopped at sign-in is reported
   // failed. Signing in later must not hand that untracked session the ticket.
   test('a session reported as failed never takes the ticket prompt afterwards', async () => {
@@ -340,6 +368,33 @@ describe('a ticket session requested by an orchestrator', () => {
     })
     await act(async () => undefined)
     expect(vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === nodeId)).toHaveLength(0)
+  })
+
+  // The sign-in can finish in the very moment the failure is reported, before React has rendered
+  // anything the verdict changed on the canvas. The prompt has to be gone by then already.
+  test('a session that comes up the moment it is reported as failed never takes the ticket prompt', async () => {
+    let ticketNodeId = ''
+    const { agent, results, start } = await render(
+      {
+        create: vi.fn(async (created: AgentCreateRequest) => {
+          if (created.cwd !== request.worktree.path) {
+            return { ok: true, status: 'ready' as const, sessionId: `conversation-${created.id}` }
+          }
+          ticketNodeId = created.id
+          return { ok: true, status: 'auth_required' as const }
+        })
+      },
+      'codex',
+      () => {
+        agent.emit(ticketNodeId, { type: 'session', sessionId: 'signed-in-conversation' })
+        agent.emit(ticketNodeId, { type: 'status', status: 'ready' })
+      }
+    )
+    start('ticket-1', { ...request, provider: 'codex', orchestratedBy: { ...orchestratorLink, provider: 'codex' } })
+    await waitFor(() => expect(results).toHaveLength(1))
+    expect(results[0].result.ok).toBe(false)
+    await waitFor(() => expect(agent.api.kill).toHaveBeenCalledWith(ticketNodeId))
+    expect(vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === ticketNodeId)).toHaveLength(0)
   })
 
   test('a session that cannot start is reported as a failure', async () => {

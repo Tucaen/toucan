@@ -86,6 +86,11 @@ export interface TerminalNodeCallbacks {
    * job, and because the child needs the parent's project and worktree, not just its session.
    */
   onBranch?(nodeId: string): void
+  /**
+   * Whether the workspace took back the `initialInput` this node was created with. Asked at the
+   * moment of sending, because the answer can change between two renders.
+   */
+  initialInputWithdrawn?(nodeId: string): boolean
 }
 
 interface CanvasNodePresentation {

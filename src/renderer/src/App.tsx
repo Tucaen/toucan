@@ -655,6 +655,10 @@ function Canvas(): JSX.Element {
     (nodeId) => handleBranchRef.current?.(nodeId),
     []
   )
+  // Nodes that must no longer send the prompt they were created with. A ref, not node data: a chat
+  // whose session comes up before the canvas has rendered a change would still read the old data.
+  const withdrawnInitialInputs = useRef(new Set<string>())
+  const initialInputWithdrawn = useCallback((nodeId: string) => withdrawnInitialInputs.current.has(nodeId), [])
   nodesRef.current = nodes
   nodeStatusesRef.current = nodeStatuses
 
@@ -1209,7 +1213,8 @@ function Canvas(): JSX.Element {
           onTerminalContext: handleTerminalContext,
           onTranscriptPresence: handleTranscriptPresence,
           onForkSupport: handleForkSupport,
-          onBranch: dispatchBranch
+          onBranch: dispatchBranch,
+          initialInputWithdrawn
         }
       )
       // Publish identity synchronously too: a second History open in this event batch must see its holder.
@@ -1233,6 +1238,7 @@ function Canvas(): JSX.Element {
       handleFocusModeChange,
       handleModelChange,
       handleCommandGuardChange,
+      initialInputWithdrawn,
       handleTurnOutcome,
       handleStatusChange,
       handleTicketActivity,
@@ -2528,16 +2534,9 @@ function Canvas(): JSX.Element {
     () => ({
       start: startTicketSession,
       close: (nodeId) => handleNodesChange([{ type: 'remove', id: nodeId }]),
-      dropPrompt: (nodeId) =>
-        setNodes((current) =>
-          current.map((node) =>
-            node.id === nodeId && isTerminalCanvasNode(node) && node.data.initialInput
-              ? { ...node, data: { ...node.data, initialInput: undefined } }
-              : node
-          )
-        )
+      dropPrompt: (nodeId) => withdrawnInitialInputs.current.add(nodeId)
     }),
-    [handleNodesChange, setNodes, startTicketSession]
+    [handleNodesChange, startTicketSession]
   )
   useTicketSessionSpawns(ticketSessionCanvas, nodes, nodeStatuses)
   useEffect(
