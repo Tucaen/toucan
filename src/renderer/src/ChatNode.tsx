@@ -1379,11 +1379,11 @@ export default function ChatNode({ id, data, selected, width }: NodeProps<Termin
       }
     : undefined
 
+  const initialInputWithdrawn = data.initialInputWithdrawn
   /**
    * A session started to carry a prompt sends it once, as soon as it can. Agent nodes have no
    * shell to write into, so the prompt has to be delivered as a first turn rather than typed.
    */
-  const initialInputWithdrawn = data.initialInputWithdrawn
   // Tracks the value, not merely that one was sent: a node rehomed into a worktree is handed a
   // fresh prompt without ever remounting, so a boolean latch would swallow it.
   const sentInitialInputRef = useRef<string | undefined>(undefined)

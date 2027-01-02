@@ -917,6 +917,8 @@ function Canvas(): JSX.Element {
           .filter((node) => removedIds.has(node.id))
           .map((node) => nodeBeforeTemporaryFit(node, nodeFit.state()))
         for (const node of removedNodes) {
+          // The chat stays mounted until the removal has rendered, and its session can come up first.
+          withdrawnInitialInputs.current.add(node.id)
           if (isTerminalCanvasNode(node) && node.data.kind === 'terminal') {
             void window.terminalApi
               .removeScrollback(node.data.sessionId)

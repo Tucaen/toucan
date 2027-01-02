@@ -111,6 +111,9 @@ async function render(
 const createRequests = (agent: ReturnType<typeof createMockAgentApi>): AgentCreateRequest[] =>
   vi.mocked(agent.api.create).mock.calls.map(([created]) => created)
 
+const promptsTo = (agent: ReturnType<typeof createMockAgentApi>, nodeId: string): unknown[] =>
+  vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === nodeId)
+
 /** The one worktree frame on the main canvas: the ticket's, in these tests. */
 function frame(): HTMLElement {
   const element = document.querySelector<HTMLElement>('.react-flow__node-worktreeNode')
@@ -341,7 +344,7 @@ describe('a ticket session requested by an orchestrator', () => {
       agent.emit(ticketNodeId, { type: 'status', status: 'ready' })
     })
     await waitFor(() => expect(agent.api.kill).toHaveBeenCalledWith(ticketNodeId))
-    expect(vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === ticketNodeId)).toHaveLength(0)
+    expect(promptsTo(agent, ticketNodeId)).toHaveLength(0)
   })
 
   // A Codex session has no conversation id until it opens, so one stopped at sign-in is reported
@@ -394,7 +397,7 @@ describe('a ticket session requested by an orchestrator', () => {
     await waitFor(() => expect(results).toHaveLength(1))
     expect(results[0].result.ok).toBe(false)
     await waitFor(() => expect(agent.api.kill).toHaveBeenCalledWith(ticketNodeId))
-    expect(vi.mocked(agent.api.prompt).mock.calls.filter(([id]) => id === ticketNodeId)).toHaveLength(0)
+    expect(promptsTo(agent, ticketNodeId)).toHaveLength(0)
   })
 
   test('a session that cannot start is reported as a failure', async () => {
@@ -404,6 +407,21 @@ describe('a ticket session requested by an orchestrator', () => {
     start('ticket-1')
     await waitFor(() => expect(results).toHaveLength(1))
     expect(results[0].result).toEqual({ ok: false, message: 'The ticket session could not be started on the desktop.' })
+  })
+
+  // Its node stays on the canvas with the error, and can be resumed there.
+  test('a session that could not start never takes the ticket prompt when it comes up later', async () => {
+    const { agent, results, start } = await render({
+      create: vi.fn(async () => ({ ok: false as const, status: 'error' as const, message: 'no adapter' }))
+    })
+    start('ticket-1')
+    await waitFor(() => expect(results).toHaveLength(1))
+    const nodeId = createRequests(agent).find((created) => created.cwd === request.worktree.path)!.id
+
+    await act(async () => agent.emit(nodeId, { type: 'status', status: 'ready' }))
+    expect(screen.getAllByText('#34 Spawn').length).toBeGreaterThan(0)
+    expect(agent.api.kill).not.toHaveBeenCalledWith(nodeId)
+    expect(promptsTo(agent, nodeId)).toHaveLength(0)
   })
 
   test('a project the canvas no longer has is refused', async () => {

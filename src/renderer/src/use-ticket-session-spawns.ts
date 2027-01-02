@@ -10,7 +10,7 @@ export type TicketSessionStart = { ok: true; nodeId: string } | { ok: false; mes
 /** What this hook does to the canvas. */
 export interface TicketSessionCanvas {
   start(request: TicketSessionCanvasRequest): TicketSessionStart
-  /** Takes the node off the canvas, which stops its session. */
+  /** Takes the node off the canvas, which stops its session and withdraws a prompt it has not sent. */
   close(nodeId: string): void
   /**
    * Withdraws the ticket prompt a node has not sent yet, leaving the node and its error in place.
@@ -67,8 +67,6 @@ export function useTicketSessionSpawns(
         awaiting.current.delete(requestId)
         reported.current.delete(requestId)
       }
-      // The session can still come up before the close has rendered.
-      canvasRef.current.dropPrompt(nodeId)
       canvasRef.current.close(nodeId)
     })
     return () => {

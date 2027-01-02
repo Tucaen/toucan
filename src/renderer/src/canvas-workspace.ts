@@ -87,8 +87,9 @@ export interface TerminalNodeCallbacks {
    */
   onBranch?(nodeId: string): void
   /**
-   * Whether the workspace took back the `initialInput` this node was created with. Asked at the
-   * moment of sending, because the answer can change between two renders.
+   * Whether the workspace took back the `initialInput` this chat was created with. Asked at the
+   * moment of sending, because the answer can change between two renders. Only a chat asks: a
+   * terminal's input goes out with its launch. Absent on a node that carries no `initialInput`.
    */
   initialInputWithdrawn?(nodeId: string): boolean
 }
