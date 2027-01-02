@@ -157,3 +157,18 @@ export function submitDecisionProblem(
   if (remaining > 0) return `${remaining} required answer${remaining === 1 ? '' : 's'} remaining.`
   return decisionContentProblem(content)
 }
+
+/** What this question holds, in one line, for a form whose answers are folded away; '' when nothing. */
+export function answerSummary(content: AgentDecisionResponseContent, question: AgentDecisionQuestion): string {
+  const value = content[question.id]
+  const custom = customAnswerText(content, question).trim()
+  const chosen =
+    typeof value === 'boolean'
+      ? [value ? 'Yes' : 'No']
+      : (Array.isArray(value) ? value : value === undefined ? [] : [value])
+          .map((item) => question.options.find((option) => option.value === item)?.label ?? String(item).trim())
+          .filter((label) => label !== '')
+  return [chosen.length > 0 ? `Selected: ${chosen.join(', ')}` : '', custom === '' ? '' : `Other: ${custom}`]
+    .filter((part) => part !== '')
+    .join(' · ')
+}

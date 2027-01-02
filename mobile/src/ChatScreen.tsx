@@ -47,6 +47,7 @@ import {
 import {
   advancesOnAnswer,
   answeredCount,
+  answerSummary,
   answerFieldText,
   chooseOption,
   customAnswerText,
@@ -602,25 +603,15 @@ function QuestionsView({
                 data-collapsed={collapsed || undefined}
                 aria-label={`Answer ${question.id}`}
               >
-                <button
-                  type="button"
-                  className="pending-request-toggle"
-                  aria-expanded={!collapsed}
-                  aria-controls="question-answer-body"
-                  onClick={() => setCollapsed((current) => !current)}
-                >
-                  <span>{collapsed ? 'Show answers' : 'Hide answers'}</span>
-                  <span aria-hidden="true">{collapsed ? '▲' : '▼'}</span>
-                </button>
-                {/* Hidden, not unmounted: a half-made choice survives a collapse. */}
-                <div id="question-answer-body" className="pending-request-body" hidden={collapsed}>
-                  <DecisionCard
-                    request={decision}
-                    host={host}
-                    busy={pendingId === question.id}
-                    onAnswer={(content) => void resolve(question.id, pinnedQuestionNote(content))}
-                  />
-                </div>
+                <DecisionCard
+                  request={decision}
+                  host={host}
+                  busy={pendingId === question.id}
+                  collapsed={collapsed}
+                  onToggleCollapsed={() => setCollapsed((current) => !current)}
+                  contextOutside
+                  onAnswer={(content) => void resolve(question.id, pinnedQuestionNote(content))}
+                />
               </section>
             )}
             <div className="open-question-actions">
@@ -795,8 +786,15 @@ function PendingRequestCard({
 }): JSX.Element {
   const failure = answerFailure(connection)
   const busy = answerInFlight(connection)
+  // Open to begin with: a short question stays one tap. Held here so it outlives a change of question.
+  const [collapsed, setCollapsed] = useState(false)
   return (
-    <section className="pending-request" data-kind={pending.kind} aria-label="Pending request">
+    <section
+      className="pending-request"
+      data-kind={pending.kind}
+      data-collapsed={collapsed || undefined}
+      aria-label="Pending request"
+    >
       {failure && (
         <p className="send-error" role="alert">
           {failure}
@@ -805,7 +803,14 @@ function PendingRequestCard({
       {pending.kind === 'approval' ? (
         <ApprovalCard pending={pending} busy={busy} onApprove={connection.onApprove} />
       ) : (
-        <DecisionCard request={pending.request} host={host} busy={busy} onAnswer={connection.onAnswerDecision} />
+        <DecisionCard
+          request={pending.request}
+          host={host}
+          busy={busy}
+          collapsed={collapsed}
+          onToggleCollapsed={() => setCollapsed((current) => !current)}
+          onAnswer={connection.onAnswerDecision}
+        />
       )}
     </section>
   )
@@ -855,22 +860,40 @@ function ApprovalCard({
  *
  * The message and the question are Markdown like the transcript, so a screenshot gate's file links
  * open the shot from the desktop here too; `decisionContext` drops a message that only repeats them.
+ *
+ * On a phone a long question and long options do not fit one screen, so the question and the answers
+ * scroll on their own and the answers fold away behind one bar. Folded means hidden, never
+ * unmounted: nothing chosen or typed is lost, and the bar's line below names it.
  */
 function DecisionCard({
   request,
   host,
   busy,
+  collapsed,
+  onToggleCollapsed,
+  contextOutside = false,
   onAnswer
 }: {
   request: AgentDecisionRequest
   host: SavedHost
   busy: boolean
+  collapsed: boolean
+  onToggleCollapsed(): void
+  /** The question is already on the screen above the form: no heading of its own, and folding leaves only the bar. */
+  contextOutside?: boolean
   onAnswer(content?: AgentDecisionResponseContent): void
 }): JSX.Element {
   const [active, setActive] = useState(0)
   const [answers, setAnswers] = useState<AgentDecisionResponseContent>(initialDecisionAnswers)
   // The controls are named by the rendered question, not its Markdown source with link targets.
   const questionId = useId()
+  const answersId = useId()
+  const promptRef = useRef<HTMLDivElement | null>(null)
+  // On a short screen the whole card scrolls, and the next question has to start at its top.
+  useLayoutEffect(() => {
+    const card = promptRef.current?.parentElement
+    if (card) card.scrollTop = 0
+  }, [active])
   const question = request.questions[Math.min(active, request.questions.length - 1)]
   const problem = submitDecisionProblem(request, answers)
   const last = request.questions.length - 1
@@ -883,97 +906,116 @@ function DecisionCard({
 
   if (!question) return <p className="empty">This question set is empty.</p>
   const context = decisionContext(request)
+  const summary = collapsed ? answerSummary(answers, question) : ''
+  const formHidden = collapsed && contextOutside
 
   return (
     <>
-      <header className="pending-request-head">
-        <strong>{question.title ?? 'Decision questions'}</strong>
-        {context && (
-          <div className="decision-context">
-            <ChatMarkdown host={host} text={context} />
-          </div>
-        )}
-      </header>
-      <p className="decision-progress">
-        Question {active + 1} of {request.questions.length} · {answeredCount(request, answers)} answered
-        {question.required && <span className="decision-required">Required</span>}
-      </p>
-      <div id={questionId} className="decision-question">
-        <ChatMarkdown host={host} text={question.question} />
+      {/* Keyed by the question, so the next one starts scrolled to its beginning. */}
+      <div key={`prompt-${question.id}`} ref={promptRef} className="decision-prompt" hidden={contextOutside}>
+        <header className="pending-request-head">
+          <strong>{question.title ?? 'Decision questions'}</strong>
+          {context && (
+            <div className="decision-context">
+              <ChatMarkdown host={host} text={context} />
+            </div>
+          )}
+        </header>
+        <p className="decision-progress">
+          Question {active + 1} of {request.questions.length} · {answeredCount(request, answers)} answered
+          {question.required && <span className="decision-required">Required</span>}
+        </p>
+        <div id={questionId} className="decision-question">
+          <ChatMarkdown host={host} text={question.question} />
+        </div>
       </div>
 
-      {question.input === 'select' && (
-        <div className="pending-request-options" role="group" aria-labelledby={questionId}>
-          {question.options.map((option) => (
-            <button
-              type="button"
-              key={option.value}
-              aria-pressed={isOptionSelected(answers, question, option.value)}
-              disabled={busy}
-              onClick={() => {
-                setAnswers((current) => chooseOption(current, question, option.value))
-                advanceAfter(question)
-              }}
-            >
-              <span>{option.label}</span>
-              {option.description && <small>{option.description}</small>}
-            </button>
-          ))}
-        </div>
-      )}
-      {question.input === 'boolean' && (
-        <div className="pending-request-options" role="group" aria-labelledby={questionId}>
-          {[true, false].map((value) => (
-            <button
-              type="button"
-              key={String(value)}
-              aria-pressed={isBooleanAnswer(answers, question, value)}
-              disabled={busy}
-              onClick={() => {
-                setAnswers((current) => setBooleanAnswer(current, question, value))
-                advanceAfter(question)
-              }}
-            >
-              {value ? 'Yes' : 'No'}
-            </button>
-          ))}
-        </div>
-      )}
-      {question.input === 'text' && (
-        <input
-          className="decision-value"
-          type="text"
-          aria-labelledby={questionId}
-          disabled={busy}
-          value={answerFieldText(answers, question)}
-          onChange={(event) => setAnswers((current) => setTextAnswer(current, question, event.target.value))}
-        />
-      )}
-      {question.input === 'number' && (
-        <input
-          className="decision-value"
-          type="number"
-          aria-labelledby={questionId}
-          disabled={busy}
-          value={answerFieldText(answers, question)}
-          onChange={(event) => setAnswers((current) => setNumberAnswer(current, question, event.target.value))}
-        />
-      )}
-      {question.customAnswerId && (
-        <label className="decision-other">
-          <span>Other answer</span>
+      <button
+        type="button"
+        className="pending-request-toggle"
+        aria-expanded={!collapsed}
+        aria-controls={answersId}
+        onClick={onToggleCollapsed}
+      >
+        <span>{collapsed ? 'Show answers' : 'Hide answers'}</span>
+        <span aria-hidden="true">{collapsed ? '▲' : '▼'}</span>
+      </button>
+      {summary && <p className="decision-selection">{summary}</p>}
+
+      <div key={`answers-${question.id}`} id={answersId} className="decision-answers" hidden={collapsed}>
+        {question.input === 'select' && (
+          <div className="pending-request-options" role="group" aria-labelledby={questionId}>
+            {question.options.map((option) => (
+              <button
+                type="button"
+                key={option.value}
+                aria-pressed={isOptionSelected(answers, question, option.value)}
+                disabled={busy}
+                onClick={() => {
+                  setAnswers((current) => chooseOption(current, question, option.value))
+                  advanceAfter(question)
+                }}
+              >
+                <span>{option.label}</span>
+                {option.description && <small>{option.description}</small>}
+              </button>
+            ))}
+          </div>
+        )}
+        {question.input === 'boolean' && (
+          <div className="pending-request-options" role="group" aria-labelledby={questionId}>
+            {[true, false].map((value) => (
+              <button
+                type="button"
+                key={String(value)}
+                aria-pressed={isBooleanAnswer(answers, question, value)}
+                disabled={busy}
+                onClick={() => {
+                  setAnswers((current) => setBooleanAnswer(current, question, value))
+                  advanceAfter(question)
+                }}
+              >
+                {value ? 'Yes' : 'No'}
+              </button>
+            ))}
+          </div>
+        )}
+        {question.input === 'text' && (
           <input
+            className="decision-value"
             type="text"
+            aria-labelledby={questionId}
             disabled={busy}
-            placeholder={question.customAnswerHint}
-            value={customAnswerText(answers, question)}
-            onChange={(event) => setAnswers((current) => setCustomAnswer(current, question, event.target.value))}
+            value={answerFieldText(answers, question)}
+            onChange={(event) => setAnswers((current) => setTextAnswer(current, question, event.target.value))}
           />
-        </label>
-      )}
+        )}
+        {question.input === 'number' && (
+          <input
+            className="decision-value"
+            type="number"
+            aria-labelledby={questionId}
+            disabled={busy}
+            value={answerFieldText(answers, question)}
+            onChange={(event) => setAnswers((current) => setNumberAnswer(current, question, event.target.value))}
+          />
+        )}
+        {question.customAnswerId && (
+          <label className="decision-other">
+            <span>Other answer</span>
+            <input
+              type="text"
+              disabled={busy}
+              placeholder={question.customAnswerHint}
+              value={customAnswerText(answers, question)}
+              onChange={(event) => setAnswers((current) => setCustomAnswer(current, question, event.target.value))}
+            />
+          </label>
+        )}
+      </div>
 
       {request.questions.length > 1 && (
-        <nav className="decision-navigation" aria-label="Question navigation">
+        <nav className="decision-navigation" aria-label="Question navigation" hidden={formHidden}>
           <button type="button" disabled={active === 0} onClick={() => setActive(active - 1)}>
             Previous
           </button>
@@ -984,7 +1026,7 @@ function DecisionCard({
         </nav>
       )}
 
-      <footer className="decision-actions">
+      <footer className="decision-actions" hidden={formHidden}>
         <button type="button" className="decision-skip" disabled={busy} onClick={() => onAnswer()}>
           Skip
         </button>
@@ -992,7 +1034,7 @@ function DecisionCard({
           {busy ? 'Answering…' : 'Submit answers'}
         </button>
       </footer>
-      {problem && <p className="composer-hint">{problem}</p>}
+      {problem && !formHidden && <p className="composer-hint">{problem}</p>}
     </>
   )
 }

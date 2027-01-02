@@ -1182,13 +1182,115 @@ body {
   position: sticky;
   bottom: 0;
   z-index: 1;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  /* A sticky card taller than the screen has a top nobody can reach, so it stops short of it and
+     scrolls inside. `dvh` follows the keyboard where `index.html` lets it resize the layout. */
+  max-height: calc(100vh - 80px - env(safe-area-inset-top));
+  max-height: calc(100dvh - 80px - env(safe-area-inset-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 12px -16px 0;
   padding: 12px 16px calc(env(safe-area-inset-bottom) + 12px);
   border-top: 2px solid var(--attention);
   background: color-mix(in srgb, var(--raised) 94%, transparent);
   backdrop-filter: blur(8px);
+}
+
+/* Everything keeps its own height except a form's question and answers, which each scroll in their
+   share. The answers give way first, down to a floor, so a short question is never squeezed by long
+   options; folding them away leaves the whole share to the question. */
+.pending-request > * {
+  flex-shrink: 0;
+}
+
+.pending-request > .decision-prompt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.pending-request > .decision-answers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 10px;
+  flex-shrink: 1000;
+  min-height: 6.5rem;
+  overflow-y: auto;
+}
+
+/* Three or more options: keep enough of them in sight to choose between. */
+.pending-request > .decision-answers:has(button:nth-child(3)) {
+  min-height: min(30vh, 11rem);
+  min-height: min(30dvh, 11rem);
+}
+
+.pending-request > .decision-prompt[hidden],
+.pending-request > .decision-answers[hidden],
+.decision-navigation[hidden],
+.decision-actions[hidden],
+.pending-request > [hidden] {
+  display: none;
+}
+
+.decision-selection {
+  margin: 0;
+  max-height: 3lh;
+  overflow-y: auto;
+  color: var(--accent);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Too short to share out - a keyboard is up, or the phone is on its side: one scroll for all of it. */
+@media (max-height: 500px) {
+  .pending-request > .decision-prompt {
+    flex-shrink: 0;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .pending-request > .decision-answers,
+  .pending-request > .decision-answers:has(button:nth-child(3)) {
+    flex-shrink: 0;
+    min-height: 0;
+    overflow: visible;
+  }
+}
+
+/* A question's code and tables scroll sideways in place; left alone they widen the whole page. */
+.pending-request pre,
+.open-question pre {
+  overflow-x: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: #0e1219;
+  font-size: 12.5px;
+}
+
+.pending-request table,
+.open-question table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.pending-request th,
+.pending-request td,
+.open-question th,
+.open-question td {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+}
+
+.pending-request a,
+.open-question a {
+  color: var(--accent);
 }
 
 .pending-request-head {
@@ -2102,37 +2204,31 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-wrap: anywhere;
 }
 
+/* Less than a session's own card: the question is read in the page above this one. */
 .open-question .pending-request {
-  max-height: 60vh;
-  overflow-y: auto;
+  max-height: 50vh;
+  max-height: 50dvh;
 }
 
 .open-question .pending-request[data-collapsed] {
-  max-height: none;
   padding-top: 6px;
   padding-bottom: calc(env(safe-area-inset-bottom) + 6px);
-}
-
-.pending-request-body {
-  display: grid;
-  gap: 10px;
-}
-
-.pending-request-body[hidden] {
-  display: none;
 }
 
 .pending-request-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 36px;
-  padding: 0 4px;
-  border: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: none;
   color: var(--attention);
+  font-family: inherit;
   font-size: 14px;
 }
 
