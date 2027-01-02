@@ -699,7 +699,10 @@ body {
   margin-bottom: 0;
 }
 
-.bubble pre {
+/* Code and tables scroll sideways in place, in a bubble and in a question; left alone they widen the page. */
+.bubble pre,
+.pending-request pre,
+.open-question pre {
   overflow-x: auto;
   padding: 10px;
   border-radius: 8px;
@@ -719,19 +722,29 @@ body {
   background: #0e1219;
 }
 
-.bubble table {
+.bubble table,
+.pending-request table,
+.open-question table {
   display: block;
   overflow-x: auto;
   border-collapse: collapse;
+  /* A question wraps anywhere, which would break a table's words apart instead of scrolling it. */
+  overflow-wrap: normal;
 }
 
 .bubble th,
-.bubble td {
+.bubble td,
+.pending-request th,
+.pending-request td,
+.open-question th,
+.open-question td {
   padding: 4px 8px;
   border: 1px solid var(--line);
 }
 
-.bubble a {
+.bubble a,
+.pending-request a,
+.open-question a {
   color: var(--accent);
 }
 
@@ -1210,7 +1223,7 @@ body {
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   flex-shrink: 1;
-  min-height: 0;
+  min-height: 6rem;
   overflow-y: auto;
 }
 
@@ -1219,9 +1232,13 @@ body {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 10px;
+  overflow-y: auto;
+}
+
+/* Only a list of choices gives way; a lone field keeps its own height. */
+.pending-request > .decision-answers:has(button) {
   flex-shrink: 1000;
   min-height: 6.5rem;
-  overflow-y: auto;
 }
 
 /* Three or more options: keep enough of them in sight to choose between. */
@@ -1230,10 +1247,6 @@ body {
   min-height: min(30dvh, 11rem);
 }
 
-.pending-request > .decision-prompt[hidden],
-.pending-request > .decision-answers[hidden],
-.decision-navigation[hidden],
-.decision-actions[hidden],
 .pending-request > [hidden] {
   display: none;
 }
@@ -1255,42 +1268,12 @@ body {
     overflow: visible;
   }
 
-  .pending-request > .decision-answers,
+  .pending-request > .decision-answers:has(button),
   .pending-request > .decision-answers:has(button:nth-child(3)) {
     flex-shrink: 0;
     min-height: 0;
     overflow: visible;
   }
-}
-
-/* A question's code and tables scroll sideways in place; left alone they widen the whole page. */
-.pending-request pre,
-.open-question pre {
-  overflow-x: auto;
-  padding: 10px;
-  border-radius: 8px;
-  background: #0e1219;
-  font-size: 12.5px;
-}
-
-.pending-request table,
-.open-question table {
-  display: block;
-  overflow-x: auto;
-  border-collapse: collapse;
-}
-
-.pending-request th,
-.pending-request td,
-.open-question th,
-.open-question td {
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-}
-
-.pending-request a,
-.open-question a {
-  color: var(--accent);
 }
 
 .pending-request-head {
@@ -2209,8 +2192,8 @@ body {
 
 /* Less than a session's own card: the question is read in the page above this one. */
 .open-question .pending-request {
-  max-height: 50vh;
-  max-height: 50dvh;
+  max-height: 60vh;
+  max-height: 60dvh;
 }
 
 .open-question .pending-request[data-collapsed] {

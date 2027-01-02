@@ -609,7 +609,7 @@ function QuestionsView({
                   busy={pendingId === question.id}
                   collapsed={collapsed}
                   onToggleCollapsed={() => setCollapsed((current) => !current)}
-                  contextOutside
+                  questionShownAbove
                   onAnswer={(content) => void resolve(question.id, pinnedQuestionNote(content))}
                 />
               </section>
@@ -786,15 +786,10 @@ function PendingRequestCard({
 }): JSX.Element {
   const failure = answerFailure(connection)
   const busy = answerInFlight(connection)
-  // Open to begin with: a short question stays one tap. Held here so it outlives a change of question.
+  // Open to begin with: a short question stays one tap.
   const [collapsed, setCollapsed] = useState(false)
   return (
-    <section
-      className="pending-request"
-      data-kind={pending.kind}
-      data-collapsed={collapsed || undefined}
-      aria-label="Pending request"
-    >
+    <section className="pending-request" data-kind={pending.kind} aria-label="Pending request">
       {failure && (
         <p className="send-error" role="alert">
           {failure}
@@ -871,7 +866,7 @@ function DecisionCard({
   busy,
   collapsed,
   onToggleCollapsed,
-  contextOutside = false,
+  questionShownAbove = false,
   onAnswer
 }: {
   request: AgentDecisionRequest
@@ -880,7 +875,7 @@ function DecisionCard({
   collapsed: boolean
   onToggleCollapsed(): void
   /** The question is already on the screen above the form: no heading of its own, and folding leaves only the bar. */
-  contextOutside?: boolean
+  questionShownAbove?: boolean
   onAnswer(content?: AgentDecisionResponseContent): void
 }): JSX.Element {
   const [active, setActive] = useState(0)
@@ -907,12 +902,12 @@ function DecisionCard({
   if (!question) return <p className="empty">This question set is empty.</p>
   const context = decisionContext(request)
   const summary = collapsed ? answerSummary(answers, question) : ''
-  const formHidden = collapsed && contextOutside
+  const formHidden = collapsed && questionShownAbove
 
   return (
     <>
       {/* Keyed by the question, so the next one starts scrolled to its beginning. */}
-      <div key={`prompt-${question.id}`} ref={promptRef} className="decision-prompt" hidden={contextOutside}>
+      <div key={`prompt-${question.id}`} ref={promptRef} className="decision-prompt" hidden={questionShownAbove}>
         <header className="pending-request-head">
           <strong>{question.title ?? 'Decision questions'}</strong>
           {context && (

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { classifyMarkdownLink } from '../../src/shared/local-file-link'
@@ -87,9 +88,13 @@ export default function ChatMarkdown({
       >
         {text}
       </Markdown>
-      {viewing && (
-        <LocalImageViewer host={host} path={viewing.path} label={viewing.label} onClose={() => setViewing(null)} />
-      )}
+      {viewing &&
+        // On the body: inside a question card, whose backdrop filter holds `fixed` children, it would
+        // open within the card's own scroll.
+        createPortal(
+          <LocalImageViewer host={host} path={viewing.path} label={viewing.label} onClose={() => setViewing(null)} />,
+          document.body
+        )}
     </>
   )
 }

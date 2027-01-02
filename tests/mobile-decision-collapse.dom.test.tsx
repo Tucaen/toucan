@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import ChatScreen from '../mobile/src/ChatScreen'
 import type { SavedHost } from '../mobile/src/hosts'
@@ -152,8 +151,4 @@ describe("an orchestrator's pinned question", () => {
     expect(screen.queryByRole('button', { name: 'Submit answers' })).not.toBeInTheDocument()
     expect(screen.getByText('Which plan?')).toBeVisible()
   })
-})
-
-test('the phone keyboard shrinks the layout, so the card shrinks with it', () => {
-  expect(readFileSync('mobile/index.html', 'utf8')).toContain('interactive-widget=resizes-content')
 })

@@ -90,6 +90,10 @@ describe('the web app manifest', () => {
 })
 
 describe('the page that pulls it in', () => {
+  test('lets the keyboard shrink the layout, so a question card shrinks with it', () => {
+    expect(indexHtml).toContain('interactive-widget=resizes-content')
+  })
+
   test('links the manifest at an absolute path, because the client is served at the origin root', () => {
     assert.match(indexHtml, /<link rel="manifest" href="\/manifest\.webmanifest"/)
   })
